@@ -365,34 +365,54 @@ fn import_zip(zip: &Path, data_dir: &Path) -> Result<Feed, String> {
     feed
 }
 
-fn download_and_import(data_dir: &Path, progress: &Progress) -> Result<Feed, String> {
-    let part = data_dir.join("gtfs.zip.part");
-    let resp = ureq::get(GTFS_URL).call().map_err(|e| format!("Download failed: {e}"))?;
-    let total: Option<u64> = resp.header("Content-Length").and_then(|v| v.parse().ok());
-    let mut reader = resp.into_reader();
-    let mut out = std::io::BufWriter::new(std::fs::File::create(&part).map_err(|e| e.to_string())?);
-    let mut buf = vec![0u8; 1 << 16];
-    let (mut done, mut last) = (0u64, 0u64);
-    loop {
-        let n = reader.read(&mut buf).map_err(|e| format!("Download failed: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-        done += n as u64;
-        if done - last > 2 << 20 {
-            last = done;
-            let mb = done as f32 / 1_048_576.0;
-            match total {
-                Some(t) => progress(format!("Downloading timetable… {mb:.0} of {:.0} MB", t as f32 / 1_048_576.0), done as f32 / t as f32),
-                None => progress(format!("Downloading timetable… {mb:.0} MB"), -1.0),
+/// Reports download progress every 2 MB while the zip streams through.
+struct Counting<'a, R> {
+    inner: R,
+    done: u64,
+    last: u64,
+    total: Option<u64>,
+    progress: &'a Progress,
+}
+
+impl<R: Read> Read for Counting<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.done += n as u64;
+        if self.done - self.last > 2 << 20 {
+            self.last = self.done;
+            let mb = self.done as f32 / 1_048_576.0;
+            match self.total {
+                Some(t) => (self.progress)(
+                    format!("Downloading timetable… {mb:.0} of {:.0} MB", t as f32 / 1_048_576.0),
+                    self.done as f32 / t as f32,
+                ),
+                None => (self.progress)(format!("Downloading timetable… {mb:.0} MB"), -1.0),
             }
         }
+        Ok(n)
     }
-    out.flush().map_err(|e| e.to_string())?;
+}
+
+/// Streams the download and keeps only the metro train zip (about 26 MB): the 300 MB
+/// file is never written to the phone, and the connection closes as soon as it's copied.
+fn download_and_import(data_dir: &Path, progress: &Progress) -> Result<Feed, String> {
+    let metro = data_dir.join("metro.zip.part");
+    let resp = ureq::get(GTFS_URL).call().map_err(|e| format!("Download failed: {e}"))?;
+    let total: Option<u64> = resp.header("Content-Length").and_then(|v| v.parse().ok());
+    let reader = Counting { inner: resp.into_reader(), done: 0, last: 0, total, progress };
+    let mut out = std::io::BufWriter::new(std::fs::File::create(&metro).map_err(|e| e.to_string())?);
+    let found = Feed::extract_metro_zip_from_stream(reader, &mut out)
+        .map_err(|e| format!("Download failed: {e}. Check the connection and try again."));
+    let flushed = out.flush().map_err(|e| e.to_string());
     drop(out);
-    progress("Reading metro train timetable…".into(), -1.0);
-    let feed = import_zip(&part, data_dir);
-    let _ = std::fs::remove_file(&part);
-    feed
+    let result = match (found, flushed) {
+        (Ok(true), Ok(())) => {
+            progress("Reading metro train timetable…".into(), -1.0);
+            Feed::read_zip_file(&metro).map_err(|e| e.to_string())
+        }
+        (Ok(false), _) => Err("The download has no metro train timetable (folder 2). Has the file changed?".into()),
+        (Err(e), _) | (_, Err(e)) => Err(e),
+    };
+    let _ = std::fs::remove_file(&metro);
+    result
 }

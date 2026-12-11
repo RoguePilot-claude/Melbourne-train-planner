@@ -8,7 +8,7 @@ use crate::date::Date;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, BufReader, BufWriter, Cursor, Read, Seek};
+use std::io::{self, BufReader, BufWriter, Cursor, Read, Seek, Write};
 use std::path::Path;
 use zip::ZipArchive;
 
@@ -193,6 +193,22 @@ impl Feed {
         let mut out = BufWriter::new(File::create(dest)?);
         io::copy(&mut outer.by_name(&name)?, &mut out)?;
         Ok(true)
+    }
+
+    /// Copies the metro train zip out of the full Victorian download while it streams in,
+    /// then stops reading, so the 300 MB file never has to be saved. Writes it to `out` and
+    /// returns false if the stream has no `2/google_transit.zip`. The download has sizes in
+    /// its local headers, which streaming needs; Import zip still reads any layout.
+    pub fn extract_metro_zip_from_stream<R: Read, W: Write>(mut reader: R, out: &mut W) -> Result<bool> {
+        let want = format!("{METRO_TRAIN_FOLDER}/google_transit.zip");
+        while let Some(mut entry) = zip::read::read_zipfile_from_stream(&mut reader)? {
+            if entry.name().replace('\\', "/").trim_start_matches("./") == want {
+                io::copy(&mut entry, out)?;
+                return Ok(true);
+            }
+            // Dropping the entry reads past it to the next one.
+        }
+        Ok(false)
     }
 
     fn read_archive<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<Feed> {
@@ -380,4 +396,31 @@ fn read_csv<R: Read + Seek>(
         row(&header, &rec);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zip::write::SimpleFileOptions;
+
+    fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, bytes) in files {
+            w.start_file(*name, SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)).unwrap();
+            w.write_all(bytes).unwrap();
+        }
+        w.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn metro_zip_is_copied_out_of_a_streamed_download() {
+        let inner = zip_of(&[("stops.txt", b"stop_id,stop_name\nW,Westall\n")]);
+        let decoy = zip_of(&[("stops.txt", b"stop_id,stop_name\nT1,Tram stop\n")]);
+        let outer = zip_of(&[("1/google_transit.zip", &decoy), ("2/google_transit.zip", &inner), ("3/google_transit.zip", &decoy)]);
+        let mut out = Vec::new();
+        assert!(Feed::extract_metro_zip_from_stream(Cursor::new(&outer), &mut out).unwrap());
+        assert_eq!(out, inner);
+        // A plain feed has no metro folder to copy out.
+        assert!(!Feed::extract_metro_zip_from_stream(Cursor::new(&inner), &mut Vec::new()).unwrap());
+    }
 }

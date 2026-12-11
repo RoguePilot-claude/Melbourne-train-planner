@@ -290,6 +290,49 @@ mod tests {
             .collect()
     }
 
+    fn small_network(build: impl FnOnce(&mut Net), walks: &[(&str, &str, i32)]) -> Timetable {
+        let mut n = Net { trips: vec![], conns: vec![], lines: vec![] };
+        build(&mut n);
+        let walks: Vec<_> = walks.iter().map(|&(a, b, s)| (id(a), id(b), s)).collect();
+        let stations = NAMES.iter().enumerate().map(|(i, s)| Station { gtfs_id: format!("s{i}"), name: s.to_string() }).collect();
+        Timetable::new(stations, n.trips, n.lines, n.conns, &walks, None)
+    }
+
+    #[test]
+    fn walking_in_can_beat_a_train_that_arrives_earlier_but_needs_a_change() {
+        // A train reaches Flinders Street at 8:31 but, with the 3 minute change, is ready at 8:34.
+        // Walking from Town Hall arrives at 8:33, in time for the 8:33 Upfield train.
+        let tt = small_network(
+            |n| {
+                n.add("Sunbury", hm(8, 0), &[("Westall", 0), ("Town Hall", 29)]);
+                n.add("Frankston", hm(8, 0), &[("Westall", 0), ("Flinders Street", 31)]);
+                n.add("Upfield", hm(8, 33), &[("Flinders Street", 0), ("Upfield", 27)]);
+                n.add("Upfield", hm(9, 0), &[("Flinders Street", 0), ("Upfield", 27)]);
+            },
+            &[("Town Hall", "Flinders Street", 240)],
+        );
+        let j = Planner::new(&tt).fastest(id("Westall"), id("Upfield"), hm(7, 58)).unwrap();
+        assert_eq!(j.arrival(), hm(9, 0), "{}", j.describe(&tt));
+        assert_eq!(line_names(&tt, &j), ["Sunbury", "Upfield"]);
+    }
+
+    #[test]
+    fn fastest_uses_the_fewest_trains_among_equal_arrivals() {
+        // Changing to a Williamstown train reaches North Melbourne first (8:42), but the walk from
+        // Arden (8:45) catches the same 9:00 Upfield train with one train fewer.
+        let tt = small_network(
+            |n| {
+                n.add("Pakenham", hm(8, 0), &[("Westall", 0), ("Town Hall", 30), ("Arden", 37)]);
+                n.add("Williamstown", hm(8, 36), &[("Flinders Street", 0), ("North Melbourne", 6)]);
+                n.add("Upfield", hm(9, 0), &[("North Melbourne", 0), ("Upfield", 30)]);
+            },
+            &[("Town Hall", "Flinders Street", 240), ("Arden", "North Melbourne", 480)],
+        );
+        let j = Planner::new(&tt).fastest(id("Westall"), id("Upfield"), hm(7, 58)).unwrap();
+        assert_eq!(j.arrival(), hm(9, 30), "{}", j.describe(&tt));
+        assert_eq!(line_names(&tt, &j), ["Pakenham", "Upfield"], "{}", j.describe(&tt));
+    }
+
     #[test]
     fn suggestions_cover_tunnel_walks_and_caulfield_onto_frankston() {
         let tt = westall_network();

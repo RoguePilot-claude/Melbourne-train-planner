@@ -117,6 +117,17 @@ class GtfsTest {
     }
 
     @Test
+    fun `the metro feed can be copied out of the Victorian zip and read on its own`() {
+        val out = ByteArrayOutputStream()
+        assertTrue(GtfsReader().extractFeedZip(ByteArrayInputStream(victorianZip()), out))
+        assertTrue(out.toByteArray().contentEquals(innerFeed()))
+        val g = InMemoryGtfs().also { GtfsReader().read(ByteArrayInputStream(out.toByteArray()), it) }
+        assertEquals(14, g.stopTimes.size)
+        // A plain feed has no numbered folder to copy out.
+        assertTrue(!GtfsReader().extractFeedZip(ByteArrayInputStream(innerFeed()), ByteArrayOutputStream()))
+    }
+
+    @Test
     fun `plain GTFS zip works too`() {
         val g = InMemoryGtfs().also { GtfsReader().read(ByteArrayInputStream(innerFeed()), it) }
         assertEquals(5, g.trips.size)

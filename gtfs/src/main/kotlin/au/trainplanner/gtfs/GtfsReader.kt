@@ -3,6 +3,7 @@ package au.trainplanner.gtfs
 import java.io.FilterInputStream
 import java.io.InputStream
 import java.io.InputStreamReader
+import java.io.OutputStream
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.zip.ZipInputStream
@@ -25,6 +26,24 @@ class GtfsReader(
     fun read(input: InputStream, sink: GtfsSink) {
         readZip(ZipInputStream(input), sink, nested = false)
         sink.finished()
+    }
+
+    /**
+     * Copies this reader's feed (for example "2/google_transit.zip") out of a full Victorian zip
+     * stream into [out], then stops reading. Returns false if the stream has no such entry.
+     * Used to finish a download at network speed before the slower database import starts.
+     */
+    fun extractFeedZip(input: InputStream, out: OutputStream): Boolean {
+        val zip = ZipInputStream(input)
+        while (true) {
+            val entry = zip.nextEntry ?: return false
+            val path = entry.name.replace('\\', '/')
+            val dir = path.substringBeforeLast('/', "")
+            if (!entry.isDirectory && path.endsWith(".zip", ignoreCase = true) && dir.substringAfterLast('/') == feedFolder) {
+                zip.copyTo(out)
+                return true
+            }
+        }
     }
 
     private fun readZip(zip: ZipInputStream, sink: GtfsSink, nested: Boolean) {

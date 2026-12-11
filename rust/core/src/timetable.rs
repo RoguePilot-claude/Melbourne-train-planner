@@ -118,13 +118,14 @@ impl Journey {
                 Leg::Ride { from, to, start, end, stops, .. } => {
                     let segs = tt.ride_segments(leg);
                     s += &format!(
-                        "{} {} {} -> {} {} ({} stops",
+                        "{} {} {} -> {} {} ({} stop{}",
                         clock(start),
                         vehicle_name(tt.line_name(segs[0].0)),
                         tt.station(from).name,
                         tt.station(to).name,
                         clock(end),
-                        stops
+                        stops,
+                        if stops == 1 { "" } else { "s" }
                     );
                     for &(line, at) in &segs[1..] {
                         s += &format!(", becomes {} at {}", tt.line_name(line), tt.station(at).name);

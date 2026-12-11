@@ -5,10 +5,11 @@ change trains, comparing the options side by side. It knows the Metro Tunnel wal
 links (State Library to Melbourne Central, Town Hall to Flinders Street, Arden to North
 Melbourne) and line switches such as Caulfield onto a Frankston train into the City Loop.
 
-Status (11 Dec 2026): builds and runs. The Kotlin app was built and tested in an Android
-emulator against the real Transport Victoria timetable; 26 Kotlin unit tests pass. There
-is also an all-Rust version of the app in `rust/` (see section 5) that gives
-byte-for-byte the same plans as the Kotlin planner on the real timetable.
+Status (12 Dec 2026): builds and runs. The Kotlin app was built and tested in an Android
+emulator against the real Transport Victoria timetable; 29 Kotlin and 14 Rust unit tests
+pass. There is also an all-Rust version of the app in `rust/` (see section 5) that gives
+byte-for-byte the same plans as the Kotlin planner on the real timetable, and the router
+matches a brute-force reference on 16,000 random trips.
 
 - `docs/DATA_SOURCES.md`: where the data comes from, what needs a key, Metro Tunnel facts.
 - `docs/DESIGN.md`: architecture and routing.
@@ -59,15 +60,19 @@ build skips the `app` module and prints a note, so the PC check works on its own
    See `local.properties.example`.
 4. Run on your Pixel (USB debugging on) or an emulator: Run ▶ `app`.
 
-From the command line: `./gradlew :app:assembleDebug`, then
-`adb install app/build/outputs/apk/debug/app-debug.apk`.
+From the command line: `./gradlew :app:assembleRelease`, then
+`adb install app/build/outputs/apk/release/app-release.apk`. Use the release build for
+day-to-day use: Android runs debug builds about three times slower (loading a day's
+timetable took 9.7 s in debug and 3.5 s in release on the emulator). The release build is
+signed with your local debug key so it installs without extra setup.
 
 ## 3. Load the timetable in the app
 
 Two ways, both on the first screen:
 
-- **Download timetable**: streams the official zip (about 263 MB) and keeps only the
-  metro train data. Use Wi-Fi. Takes a few minutes.
+- **Download timetable**: fetches the official zip (about 300 MB), keeps only the metro
+  train data (about 26 MB) and saves it. Use Wi-Fi. Under half a minute on a good
+  connection; the progress bar shows megabytes, then train times saved.
 - **Import zip**: pick a zip already on the phone, either the full download or just the
   metro train zip (folder `2/google_transit.zip` inside the full one, much smaller).
   Copying that inner zip to the phone from your PC is the quickest route.
@@ -120,7 +125,9 @@ signs with `~/.android/debug.keystore` unless `CARGO_APK_RELEASE_KEYSTORE` is se
 from the command line with `adb shell am start -n au.trainplanner.rust/android.app.NativeActivity`.
 
 It installs as "Trains (Rust)" next to the Kotlin app. **Download timetable** works the
-same way. **Import zip** takes the newest `.zip` in
+same way (about 7 s on the emulator: it copies the metro zip out of the download as it
+streams, never saving the 300 MB file), and the timetable is cached so the next start
+takes a fraction of a second. **Import zip** takes the newest `.zip` in
 `Android/data/au.trainplanner.rust/files/` on the phone (for example
 `adb push google_transit.zip /sdcard/Android/data/au.trainplanner.rust/files/`), because a
 pure Rust app has no Android file picker.

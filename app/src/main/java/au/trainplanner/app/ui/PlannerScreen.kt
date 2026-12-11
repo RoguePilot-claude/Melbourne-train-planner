@@ -35,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -75,7 +76,12 @@ fun PlannerScreen(vm: PlannerViewModel) {
                 }
                 state.busy?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall)
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    val fraction = state.progress
+                    if (fraction != null) {
+                        LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
                 }
                 state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 state.warnings.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
@@ -134,6 +140,15 @@ private fun StationPicker(label: String, stations: List<Station>, selected: Stat
         val q = query.trim()
         if (q.isEmpty()) stations else stations.filter { it.name.contains(q, ignoreCase = true) }
     }.take(30)
+    // A typed name that matches a station exactly counts as picking it, even when it was typed
+    // before the timetable finished loading.
+    LaunchedEffect(query, stations) {
+        val exact = stations.firstOrNull { it.name.equals(query.trim(), ignoreCase = true) }
+        if (exact != null && exact.gtfsId != selected?.gtfsId) {
+            expanded = false
+            onPick(exact)
+        }
+    }
 
     ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
         OutlinedTextField(
@@ -267,7 +282,7 @@ private fun OptionCard(option: RouteOption, tt: Timetable) {
                         Text(
                             "${leg.start.toClock()}  ${vehicleName(segs.first().first)} to ${tt.headsignFor(leg)}\n" +
                                 "      ${tt.station(leg.from).name} to ${tt.station(leg.to).name}, " +
-                                "arrive ${leg.end.toClock()} (${leg.stops} stops)" + carriesOn,
+                                "arrive ${leg.end.toClock()} (${leg.stops} stop${if (leg.stops == 1) "" else "s"})" + carriesOn,
                         )
                     }
                     is Leg.Walk -> Text(

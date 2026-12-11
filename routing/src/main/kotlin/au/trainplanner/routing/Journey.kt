@@ -56,7 +56,7 @@ fun Journey.describe(tt: Timetable): String = buildString {
             is Leg.Ride -> {
                 val segs = tt.rideSegments(leg)
                 append("${leg.start.toClock()} ${vehicleName(segs.first().first)} ${tt.station(leg.from).name} -> ")
-                append("${tt.station(leg.to).name} ${leg.end.toClock()} (${leg.stops} stops")
+                append("${tt.station(leg.to).name} ${leg.end.toClock()} (${leg.stops} stop${if (leg.stops == 1) "" else "s"}")
                 for ((line, at) in segs.drop(1)) append(", becomes $line at ${tt.station(at).name}")
                 append(")\n")
             }
