@@ -1,0 +1,69 @@
+package au.trainplanner.routing
+
+sealed interface Leg {
+    val from: Int
+    val to: Int
+    val start: Seconds
+    val end: Seconds
+
+    data class Ride(
+        override val from: Int,
+        override val to: Int,
+        override val start: Seconds,
+        override val end: Seconds,
+        val trip: Int,
+        /** Number of stops travelled, counting the one you get off at. */
+        val stops: Int,
+    ) : Leg
+
+    data class Walk(
+        override val from: Int,
+        override val to: Int,
+        override val start: Seconds,
+        override val end: Seconds,
+    ) : Leg
+}
+
+data class Journey(val legs: List<Leg>) {
+    init {
+        require(legs.isNotEmpty()) { "A journey needs at least one leg" }
+    }
+
+    val departure: Seconds get() = legs.first().start
+    val arrival: Seconds get() = legs.last().end
+    val durationSeconds: Int get() = arrival - departure
+    val rides: List<Leg.Ride> get() = legs.filterIsInstance<Leg.Ride>()
+    val changes: Int get() = (rides.size - 1).coerceAtLeast(0)
+    val walkSeconds: Int get() = legs.filterIsInstance<Leg.Walk>().sumOf { it.end - it.start }
+
+    /** Time spent standing on platforms between legs (not counting the wait before the first train). */
+    val waitSeconds: Int get() = legs.zipWithNext().sumOf { (a, b) -> (b.start - a.end).coerceAtLeast(0) }
+
+    /** Stations where the user gets off one train and later boards another. */
+    val interchanges: List<Pair<Int, Int>>
+        get() = rides.zipWithNext().map { (a, b) -> a.to to b.from }
+}
+
+/** Formats seconds-after-midnight as a 24 hour clock time, wrapping past midnight. */
+fun Seconds.toClock(): String {
+    val total = ((this % 86_400) + 86_400) % 86_400
+    return "%02d:%02d".format(total / 3600, (total % 3600) / 60)
+}
+
+fun Journey.describe(tt: Timetable): String = buildString {
+    for (leg in legs) {
+        when (leg) {
+            is Leg.Ride -> {
+                val trip = tt.trips[leg.trip]
+                append("${leg.start.toClock()} ${trip.lineName} train ${tt.station(leg.from).name} -> ")
+                append("${tt.station(leg.to).name} ${leg.end.toClock()} (${leg.stops} stops)\n")
+            }
+            is Leg.Walk -> append(
+                "${leg.start.toClock()} walk ${tt.station(leg.from).name} -> ${tt.station(leg.to).name} " +
+                    "(${(leg.end - leg.start) / 60} min)\n",
+            )
+        }
+    }
+    append("Arrive ${arrival.toClock()}, ${durationSeconds / 60} min, $changes change(s), ")
+    append("${waitSeconds / 60} min waiting, ${walkSeconds / 60} min walking")
+}

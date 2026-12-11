@@ -1,0 +1,9 @@
+# Copy to local.properties (git-ignored). Android Studio adds sdk.dir itself.
+# sdk.dir=/home/you/Android/Sdk
+
+# Optional: override the GTFS Schedule download address.
+# gtfsScheduleUrl=<the gtfs.zip download address from the GTFS Schedule dataset page>
+
+# Phase 2, live delays (Transport Victoria Open Data Portal account, header KeyID).
+# transportVicApiKey=
+# gtfsrTripUpdatesUrl=
