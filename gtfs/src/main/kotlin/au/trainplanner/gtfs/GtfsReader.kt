@@ -63,6 +63,7 @@ class GtfsReader(
     }
 
     private fun readFile(name: String, input: InputStream, sink: GtfsSink) {
+        if (name == "shapes.txt") return ShapesReader(input, sink::shape).read()
         val table = CsvTable(InputStreamReader(input, Charsets.UTF_8))
         when (name) {
             "stops.txt" -> table.forEachRow { r ->
@@ -78,7 +79,12 @@ class GtfsReader(
                 )
             }
             "routes.txt" -> table.forEachRow { r ->
-                sink.route(GtfsRoute(r["route_id"], r["route_short_name"], r["route_long_name"], r.int("route_type") ?: -1))
+                sink.route(
+                    GtfsRoute(
+                        r["route_id"], r["route_short_name"], r["route_long_name"], r.int("route_type") ?: -1,
+                        color = r.opt("route_color"),
+                    ),
+                )
             }
             "trips.txt" -> table.forEachRow { r ->
                 sink.trip(GtfsTrip(r["trip_id"], r["route_id"], r["service_id"], r["trip_headsign"], r.int("direction_id")))
@@ -114,7 +120,7 @@ class GtfsReader(
                     ),
                 )
             }
-            else -> Unit // agency.txt, shapes.txt and others are not needed for routing.
+            else -> Unit // agency.txt, pathways.txt and others are not needed.
         }
     }
 

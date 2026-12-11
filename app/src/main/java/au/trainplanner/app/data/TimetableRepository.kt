@@ -18,6 +18,8 @@ import au.trainplanner.gtfs.TimetableBuild
 import au.trainplanner.gtfs.TimetableBuilder
 import au.trainplanner.gtfs.WalkingLink
 import au.trainplanner.gtfs.WalkingLinks
+import au.trainplanner.routing.LatLon
+import au.trainplanner.routing.TrackShapes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -39,8 +41,26 @@ class TimetableRepository(
 
     suspend fun feedInfo(): FeedInfoEntity? = withContext(Dispatchers.IO) { db.gtfsDao().feedInfo() }
 
+    @Volatile private var shapes: TrackShapes? = null
+
     fun invalidate() {
         cached.clear()
+        shapes = null
+    }
+
+    /** The track shapes for the map, read once (about 35,000 points). */
+    suspend fun trackShapes(): TrackShapes = shapes ?: withContext(Dispatchers.IO) {
+        val points = db.gtfsDao().allShapePoints()
+        val list = ArrayList<List<LatLon>>()
+        var current = -1
+        for (p in points) {
+            if (p.shape != current) {
+                list.add(ArrayList())
+                current = p.shape
+            }
+            (list.last() as ArrayList<LatLon>).add(LatLon(p.lat, p.lon))
+        }
+        TrackShapes(list).also { shapes = it }
     }
 
     suspend fun timetableFor(date: LocalDate): TimetableBuild = mutex.withLock {
@@ -70,7 +90,7 @@ class TimetableRepository(
 
         val gtfs = InMemoryGtfs()
         dao.allStops().forEach { gtfs.stop(GtfsStop(it.id, it.name, it.lat, it.lon, it.locationType, it.parentStation)) }
-        dao.allRoutes().forEach { gtfs.route(GtfsRoute(it.id, it.shortName, it.longName, it.type)) }
+        dao.allRoutes().forEach { gtfs.route(GtfsRoute(it.id, it.shortName, it.longName, it.type, it.color)) }
         calendars.forEach(gtfs::calendar)
         dates.forEach(gtfs::calendarDate)
         dao.allTransfers().forEach { gtfs.transfer(GtfsTransfer(it.fromStop, it.toStop, it.type, it.minSeconds, it.fromTrip, it.toTrip)) }

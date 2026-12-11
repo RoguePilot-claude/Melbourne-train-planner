@@ -22,6 +22,8 @@ data class RouteEntity(
     val shortName: String,
     val longName: String,
     val type: Int,
+    /** route_color, such as "34ACE1", for the map. */
+    val color: String? = null,
 )
 
 @Entity(tableName = "trips", indices = [Index("serviceId")])
@@ -69,6 +71,15 @@ data class TransferEntity(
     val minSeconds: Int?,
     val fromTrip: String? = null,
     val toTrip: String? = null,
+)
+
+/** A point of a simplified track shape (see GtfsReader), for drawing journeys on the map. */
+@Entity(tableName = "shape_points", primaryKeys = ["shape", "seq"])
+data class ShapePointEntity(
+    val shape: Int,
+    val seq: Int,
+    val lat: Double,
+    val lon: Double,
 )
 
 /** One row describing the last successful import, shown on screen. */

@@ -1,5 +1,6 @@
 package au.trainplanner.gtfs
 
+import au.trainplanner.routing.LatLon
 import java.time.DayOfWeek
 import java.time.LocalDate
 
@@ -13,7 +14,14 @@ data class GtfsStop(
     val parentStation: String?,
 )
 
-data class GtfsRoute(val id: String, val shortName: String, val longName: String, val type: Int)
+data class GtfsRoute(
+    val id: String,
+    val shortName: String,
+    val longName: String,
+    val type: Int,
+    /** route_color, such as "34ACE1", or null. */
+    val color: String? = null,
+)
 
 data class GtfsTrip(
     val id: String,
@@ -80,6 +88,8 @@ interface GtfsSink {
     fun calendar(c: GtfsCalendar) {}
     fun calendarDate(d: GtfsCalendarDate) {}
     fun transfer(t: GtfsTransfer) {}
+    /** A track shape from shapes.txt, already simplified; near-duplicates are skipped. */
+    fun shape(points: List<LatLon>) {}
     /** Called once after every file has been read. */
     fun finished() {}
 }
@@ -92,6 +102,7 @@ class InMemoryGtfs : GtfsSink {
     val calendars = mutableListOf<GtfsCalendar>()
     val calendarDates = mutableListOf<GtfsCalendarDate>()
     val transfers = mutableListOf<GtfsTransfer>()
+    val shapes = mutableListOf<List<LatLon>>()
 
     override fun stop(s: GtfsStop) { stops += s }
     override fun route(r: GtfsRoute) { routes += r }
@@ -100,6 +111,7 @@ class InMemoryGtfs : GtfsSink {
     override fun calendar(c: GtfsCalendar) { calendars += c }
     override fun calendarDate(d: GtfsCalendarDate) { calendarDates += d }
     override fun transfer(t: GtfsTransfer) { transfers += t }
+    override fun shape(points: List<LatLon>) { shapes += points }
 }
 
 /** Which service_ids run on a given day, from calendar.txt plus calendar_dates.txt exceptions. */

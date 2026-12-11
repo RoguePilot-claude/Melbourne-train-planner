@@ -9,6 +9,7 @@ import au.trainplanner.app.data.db.CalendarDateEntity
 import au.trainplanner.app.data.db.CalendarEntity
 import au.trainplanner.app.data.db.FeedInfoEntity
 import au.trainplanner.app.data.db.RouteEntity
+import au.trainplanner.app.data.db.ShapePointEntity
 import au.trainplanner.app.data.db.StopEntity
 import au.trainplanner.app.data.db.StopTimeEntity
 import au.trainplanner.app.data.db.TransferEntity
@@ -22,6 +23,7 @@ import au.trainplanner.gtfs.GtfsStop
 import au.trainplanner.gtfs.GtfsStopTime
 import au.trainplanner.gtfs.GtfsTransfer
 import au.trainplanner.gtfs.GtfsTrip
+import au.trainplanner.routing.LatLon
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -106,7 +108,7 @@ class GtfsImporter(
         db.runInTransaction {
             Batch.writeMillis = 0
             dao.clearStops(); dao.clearRoutes(); dao.clearTrips(); dao.clearStopTimes()
-            dao.clearCalendars(); dao.clearCalendarDates(); dao.clearTransfers()
+            dao.clearCalendars(); dao.clearCalendarDates(); dao.clearTransfers(); dao.clearShapePoints()
 
             val sink = object : GtfsSink {
                 val stops = Batch<StopEntity>(dao::insertStops)
@@ -116,12 +118,18 @@ class GtfsImporter(
                 val calendars = Batch<CalendarEntity>(dao::insertCalendars)
                 val dates = Batch<CalendarDateEntity>(dao::insertCalendarDates)
                 val transfers = Batch<TransferEntity>(dao::insertTransfers)
+                val shapePoints = Batch<ShapePointEntity>(dao::insertShapePoints)
+                var shapeCount = 0
                 var firstDay: Long? = null
                 var lastDay: Long? = null
 
                 override fun stop(s: GtfsStop) =
                     stops.add(StopEntity(s.id, s.name, s.lat, s.lon, s.locationType, s.parentStation))
-                override fun route(r: GtfsRoute) = routes.add(RouteEntity(r.id, r.shortName, r.longName, r.type))
+                override fun route(r: GtfsRoute) = routes.add(RouteEntity(r.id, r.shortName, r.longName, r.type, r.color))
+                override fun shape(points: List<LatLon>) {
+                    points.forEachIndexed { i, p -> shapePoints.add(ShapePointEntity(shapeCount, i, p.lat, p.lon)) }
+                    shapeCount++
+                }
                 override fun trip(t: GtfsTrip) =
                     trips.add(TripEntity(t.id, t.routeId, t.serviceId, t.headsign, t.directionId))
                 override fun stopTime(st: GtfsStopTime) {
@@ -140,7 +148,7 @@ class GtfsImporter(
                 override fun transfer(t: GtfsTransfer) =
                     transfers.add(TransferEntity(fromStop = t.fromStop, toStop = t.toStop, type = t.type, minSeconds = t.minSeconds, fromTrip = t.fromTrip, toTrip = t.toTrip))
                 override fun finished() {
-                    listOf(stops, routes, trips, stopTimes, calendars, dates, transfers).forEach { it.flush() }
+                    listOf(stops, routes, trips, stopTimes, calendars, dates, transfers, shapePoints).forEach { it.flush() }
                     dao.insertFeedInfo(
                         FeedInfoEntity(
                             importedAtMillis = System.currentTimeMillis(),

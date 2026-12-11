@@ -6,6 +6,7 @@ import au.trainplanner.routing.Station
 import au.trainplanner.routing.Timetable
 import au.trainplanner.routing.TripInfo
 import au.trainplanner.routing.TripPart
+import au.trainplanner.routing.parseGtfsColor
 import java.time.LocalDate
 
 data class TimetableBuild(
@@ -48,11 +49,24 @@ object TimetableBuilder {
         val tripRows = gtfs.trips.filter { it.serviceId in today || it.serviceId in yesterday }
         val timesByTrip = gtfs.stopTimes.groupBy { it.tripId }
 
+        // A station's position: its own, or the middle of its platforms if it has none.
+        val platformSpots = HashMap<String, MutableList<GtfsStop>>()
+        for (s in gtfs.stops) if (s.parentStation != null && s.lat != null && s.lon != null) {
+            platformSpots.getOrPut(s.parentStation) { mutableListOf() }.add(s)
+        }
+        fun positionOf(stationId: String): Pair<Double, Double> {
+            val own = stopsById[stationId]
+            if (own?.lat != null && own.lon != null) return own.lat to own.lon
+            val platforms = platformSpots[stationId] ?: return Double.NaN to Double.NaN
+            return platforms.map { it.lat!! }.average() to platforms.map { it.lon!! }.average()
+        }
+
         val stationIndex = LinkedHashMap<String, Int>()
         val stations = mutableListOf<Station>()
         fun indexOf(stationId: String): Int = stationIndex.getOrPut(stationId) {
             val name = displayName(stopsById[stationId]?.name ?: stationId)
-            stations.add(Station(stations.size, stationId, name))
+            val (lat, lon) = positionOf(stationId)
+            stations.add(Station(stations.size, stationId, name, lat, lon))
             stations.size - 1
         }
 
@@ -145,7 +159,9 @@ object TimetableBuilder {
         }
 
         val changeTimes = IntArray(stations.size) { minChange[it] ?: defaultMinChangeSeconds }
-        val tt = Timetable(stations, trips, connections, footpaths, changeTimes)
+        val lineColors = HashMap<String, Int>()
+        for (r in gtfs.routes) parseGtfsColor(r.color)?.let { lineColors.putIfAbsent(lineName(r, r.id), it) }
+        val tt = Timetable(stations, trips, connections, footpaths, changeTimes, lineColors)
         return TimetableBuild(tt, warnings)
     }
 

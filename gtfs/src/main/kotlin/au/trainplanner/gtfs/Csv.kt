@@ -1,15 +1,28 @@
 package au.trainplanner.gtfs
 
-import java.io.BufferedReader
 import java.io.Reader
 
 /**
  * Minimal streaming CSV reader for GTFS files: comma separated, double-quote escaping,
  * quoted fields may hold commas, quotes ("") and newlines. Strips a UTF-8 byte order mark.
  */
-class CsvReader(reader: Reader) {
-    private val input: BufferedReader = if (reader is BufferedReader) reader else BufferedReader(reader, 1 shl 16)
+class CsvReader(private val input: Reader) {
+    // Our own buffer: Reader.read() per character takes a lock each time, which made reading
+    // the 150 MB of stop_times and shapes several times slower.
+    private val buf = CharArray(1 shl 16)
+    private var pos = 0
+    private var len = 0
     private var firstChar = true
+
+    private fun fill(): Boolean {
+        if (pos < len) return true
+        len = input.read(buf, 0, buf.size).coerceAtLeast(0)
+        pos = 0
+        return len > 0
+    }
+
+    private fun next(): Int = if (fill()) buf[pos++].code else -1
+    private fun peek(): Int = if (fill()) buf[pos].code else -1
 
     /** Reads the next record, or null at end of file. */
     fun readRecord(): List<String>? {
@@ -18,10 +31,10 @@ class CsvReader(reader: Reader) {
         var inQuotes = false
         var sawAnything = false
         while (true) {
-            var ch = input.read()
+            var ch = next()
             if (firstChar) {
                 firstChar = false
-                if (ch == 0xFEFF) ch = input.read()
+                if (ch == 0xFEFF) ch = next()
             }
             if (ch == -1) {
                 if (!sawAnything) return null
@@ -32,11 +45,11 @@ class CsvReader(reader: Reader) {
             val c = ch.toChar()
             if (inQuotes) {
                 if (c == '"') {
-                    input.mark(1)
-                    val next = input.read()
-                    if (next == '"'.code) sb.append('"') else {
+                    if (peek() == '"'.code) {
+                        next()
+                        sb.append('"')
+                    } else {
                         inQuotes = false
-                        if (next != -1) input.reset()
                     }
                 } else {
                     sb.append(c)

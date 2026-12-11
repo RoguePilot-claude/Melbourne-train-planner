@@ -5,6 +5,10 @@ import au.trainplanner.gtfs.InMemoryGtfs
 import au.trainplanner.gtfs.TimetableBuilder
 import au.trainplanner.gtfs.WalkingLinks
 import au.trainplanner.routing.Interchange
+import au.trainplanner.routing.JourneyMap
+import au.trainplanner.routing.LatLon
+import au.trainplanner.routing.TrackShapes
+import au.trainplanner.routing.toMap
 import au.trainplanner.routing.Planner
 import au.trainplanner.routing.RouteOption
 import au.trainplanner.routing.label
@@ -27,6 +31,8 @@ import kotlin.system.exitProcess
  * that line; "A>B" means get off at A and walk to B (for example "Town Hall>Flinders Street").
  * The zip can be the full Transport Victoria download or the inner metro train zip.
  * --links FILE uses your own walking_links.txt instead of the defaults.
+ * --map FILE writes the first option's journey as GeoJSON (what the app draws) and reports
+ * how many of the day's station-to-station hops follow the track from shapes.txt.
  */
 fun main(rawArgs: Array<String>) {
     val args = rawArgs.toMutableList()
@@ -37,6 +43,7 @@ fun main(rawArgs: Array<String>) {
     }
     val viaSpec = option("--via")
     val linksFile = option("--links")
+    val mapFile = option("--map")
     if (args.size < 3) {
         System.err.println(
             "Usage: <gtfs.zip> <from station> <to station> [HH:mm] [yyyy-mm-dd] " +
@@ -92,4 +99,50 @@ fun main(rawArgs: Array<String>) {
         println()
     }
     rows.firstOrNull()?.journey?.let { println("Fastest arrives ${it.arrival.toClock()}") }
+
+    if (mapFile != null) {
+        val shapes = TrackShapes(gtfs.shapes)
+        val t0 = System.currentTimeMillis()
+        val hops = tt.connections.map { it.from to it.to }.distinct()
+        var straight = 0
+        val detours = mutableListOf<Pair<Double, String>>()
+        fun metres(p: LatLon, q: LatLon) = Math.hypot((q.lat - p.lat) * 110_540, (q.lon - p.lon) * 88_000)
+        for ((a, b) in hops) {
+            val sa = tt.station(a)
+            val sb = tt.station(b)
+            val pa = LatLon(sa.lat, sa.lon)
+            val pb = LatLon(sb.lat, sb.lon)
+            val track = shapes.between(pa, pb)
+            if (track == null) {
+                straight++
+                if (straight <= 15) println("Straight line: ${sa.name} -> ${sb.name}")
+            } else {
+                val along = track.zipWithNext().sumOf { (p, q) -> metres(p, q) }
+                detours += along / metres(pa, pb).coerceAtLeast(1.0) to
+                    "${sa.name} -> ${sb.name}: %.0f m of track, %.0f m apart".format(along, metres(pa, pb))
+            }
+        }
+        detours.sortedByDescending { it.first }.take(8).forEach { println("Longest detour: ${it.second}") }
+        println("Map: ${shapes.size} track shapes; ${hops.size - straight} of ${hops.size} hops follow the track " +
+            "(${System.currentTimeMillis() - t0} ms)")
+        val map = rows.firstOrNull()?.journey?.toMap(tt, shapes)
+        if (map != null) File(mapFile).writeText(map.toGeoJson())
+    }
+}
+
+/** The map as GeoJSON: one LineString per leg, one Point per station marker. */
+fun JourneyMap.toGeoJson(): String = buildString {
+    fun q(s: String) = "\"" + s.replace("\"", "\\\"") + "\""
+    fun color(c: Int) = q("#%06X".format(c and 0xFFFFFF))
+    append("{\"type\":\"FeatureCollection\",\"features\":[")
+    val parts = legs.map { leg ->
+        "{\"type\":\"Feature\",\"properties\":{\"kind\":${q(leg.kind.name.lowercase())},\"line\":${q(leg.line ?: "")}," +
+            "\"color\":${color(leg.color)}},\"geometry\":{\"type\":\"LineString\",\"coordinates\":[" +
+            leg.points.joinToString(",") { "[%.6f,%.6f]".format(it.lon, it.lat) } + "]}}"
+    } + stops.map { s ->
+        "{\"type\":\"Feature\",\"properties\":{\"name\":${q(s.name)},\"role\":${q(s.role.name.lowercase())}}," +
+            "\"geometry\":{\"type\":\"Point\",\"coordinates\":[%.6f,%.6f]}}".format(s.at.lon, s.at.lat)
+    }
+    append(parts.joinToString(","))
+    append("]}")
 }

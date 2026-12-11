@@ -227,4 +227,48 @@ class GtfsTest {
         assertEquals("Upfield replacement bus", TimetableBuilder.lineName(GtfsRoute("R", "Replacement Bus", "Upfield Line", 400), "R"))
         assertEquals("Upfield", TimetableBuilder.lineName(GtfsRoute("U", "Upfield", "Upfield Line", 400), "U"))
     }
+
+    @Test
+    fun `shapes, line colours and station positions are read for the map`() {
+        // Two shapes along the same track (the second has extra points on the straight) and one elsewhere.
+        val shapesTxt = """
+            shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence
+            A,-37.80,144.90,1
+            A,-37.80,144.95,2
+            A,-37.85,144.95,3
+            B,-37.80,144.90,1
+            B,-37.80,144.92,2
+            B,-37.80,144.95,3
+            B,-37.85,144.95,4
+            C,-37.70,145.00,2
+            C,-37.60,145.00,1
+        """.trimIndent()
+        val feed = zip(
+            mapOf(
+                "stops.txt" to """
+                    stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station
+                    P,Parent Station,,,1,
+                    P1,Parent Station,-37.80,144.90,0,P
+                    P2,Parent Station,-37.82,144.92,0,P
+                    Q,Other Station,-37.85,144.95,1,
+                """.trimIndent().toByteArray(),
+                "routes.txt" to "route_id,route_short_name,route_long_name,route_type,route_color\nR,Upfield,Upfield Line,2,FFBE00".toByteArray(),
+                "trips.txt" to "route_id,service_id,trip_id,trip_headsign\nR,WD,T,Other".toByteArray(),
+                "stop_times.txt" to "trip_id,arrival_time,departure_time,stop_id,stop_sequence\nT,08:00:00,08:00:00,P1,1\nT,08:10:00,08:10:00,Q,2".toByteArray(),
+                "calendar.txt" to calendar.toByteArray(),
+                "shapes.txt" to shapesTxt.toByteArray(),
+            ),
+        )
+        val gtfs = InMemoryGtfs().also { GtfsReader().read(ByteArrayInputStream(feed), it) }
+        assertEquals(2, gtfs.shapes.size, "B follows the same track as A")
+        assertEquals(3, gtfs.shapes[0].size)
+        assertEquals(-37.60, gtfs.shapes[1].first().lat, "points are put in sequence order")
+
+        val tt = TimetableBuilder.build(gtfs, friday, links = emptyList()).timetable
+        assertEquals(0xFFFFBE00.toInt(), tt.lineColors["Upfield"])
+        val parent = assertNotNull(tt.stationByName("Parent"))
+        assertEquals(-37.81, parent.lat, 1e-9, "a station without a position sits between its platforms")
+        assertEquals(144.91, parent.lon, 1e-9)
+        assertEquals(-37.85, assertNotNull(tt.stationByName("Other")).lat, 1e-9)
+    }
 }

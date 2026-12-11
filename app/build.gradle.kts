@@ -40,6 +40,20 @@ android {
         buildConfigField("String", "GTFSR_TRIP_UPDATES_URL", localString("gtfsrTripUpdatesUrl"))
     }
 
+    // The map library is 10-13 MB of native code per CPU type, so build one APK per type
+    // (app-arm64-v8a-release.apk for most phones, x86_64 for the emulator) and compress it.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = false
+        }
+    }
+    packaging {
+        jniLibs.useLegacyPackaging = true
+    }
+
     // GitHub builds sign with a fixed test key (repository secrets), so updates install over
     // each other on a phone. Local builds use the debug key.
     val ciKeystore = System.getenv("ANDROID_KEYSTORE")?.let { file(it) }?.takeIf { it.exists() }
@@ -99,6 +113,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.okhttp)
     implementation(libs.gtfs.realtime.bindings)
+    implementation(libs.maplibre.android)
 
     testImplementation(libs.junit)
 }

@@ -9,8 +9,10 @@ import androidx.room.RoomDatabase
     entities = [
         StopEntity::class, RouteEntity::class, TripEntity::class, StopTimeEntity::class,
         CalendarEntity::class, CalendarDateEntity::class, TransferEntity::class, FeedInfoEntity::class,
+        ShapePointEntity::class,
     ],
-    version = 2,
+    // 3: line colours and track shapes for the map. Older data is dropped (download again).
+    version = 3,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {

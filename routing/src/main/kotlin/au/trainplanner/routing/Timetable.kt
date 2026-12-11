@@ -11,6 +11,9 @@ data class Station(
     val index: Int,
     val gtfsId: String,
     val name: String,
+    /** Position for the map; NaN when the feed has none. */
+    val lat: Double = Double.NaN,
+    val lon: Double = Double.NaN,
 )
 
 /**
@@ -68,6 +71,8 @@ class Timetable(
     footpaths: List<Footpath>,
     /** Minimum time to change between two trains at the same station, per station. */
     val minChangeSeconds: IntArray = IntArray(stations.size) { DEFAULT_MIN_CHANGE },
+    /** Map colour (ARGB) of each line name, from routes.txt route_color. */
+    val lineColors: Map<String, Int> = emptyMap(),
 ) {
     val connections: List<Connection> = connections.sortedWith(
         compareBy<Connection> { it.departure }.thenBy { it.arrival },

@@ -8,11 +8,13 @@ import au.trainplanner.app.BuildConfig
 import au.trainplanner.app.TrainPlannerApp
 import au.trainplanner.app.data.importer.ImportProgress
 import au.trainplanner.routing.Interchange
+import au.trainplanner.routing.JourneyMap
 import au.trainplanner.routing.Planner
 import au.trainplanner.routing.RouteOption
 import au.trainplanner.routing.Station
 import au.trainplanner.routing.Timetable
 import au.trainplanner.routing.label
+import au.trainplanner.routing.toMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -46,6 +48,10 @@ data class PlannerUiState(
     /** Changes the user pinned, in travel order. Empty means "compare all suggestions". */
     val pinned: List<Interchange> = emptyList(),
     val results: List<RouteOption> = emptyList(),
+    /** Which of [results] is drawn on the map. */
+    val selected: Int = 0,
+    /** The selected option's journey, ready to draw; null while there is none. */
+    val map: JourneyMap? = null,
     val timetable: Timetable? = null,
 ) {
     val pinnedLabel: String? get() = timetable?.let { tt -> pinned.takeIf { it.isNotEmpty() }?.label(tt) }
@@ -224,7 +230,32 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
             }
-            _state.update { it.copy(results = rows, busy = null) }
+            val first = rows.indexOfFirst { it.journey != null }.coerceAtLeast(0)
+            _state.update { it.copy(results = rows, busy = null, selected = first, map = null) }
+            showOnMap(first)
+        }
+    }
+
+    /** Draws option [index] of the results on the map. */
+    fun select(index: Int) {
+        if (index == _state.value.selected && _state.value.map != null) return
+        _state.update { it.copy(selected = index) }
+        showOnMap(index)
+    }
+
+    private var mapJob: Job? = null
+
+    private fun showOnMap(index: Int) {
+        val s = _state.value
+        val tt = s.timetable ?: return
+        val journey = s.results.getOrNull(index)?.journey
+        mapJob?.cancel()
+        mapJob = viewModelScope.launch {
+            val map = journey?.let {
+                val shapes = deps.repository.trackShapes()
+                withContext(Dispatchers.Default) { it.toMap(tt, shapes) }
+            }
+            _state.update { if (it.selected == index && it.results === s.results) it.copy(map = map) else it }
         }
     }
 }

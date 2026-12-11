@@ -2,6 +2,8 @@ package au.trainplanner.app.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -40,6 +43,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import au.trainplanner.routing.Leg
@@ -123,8 +127,9 @@ fun PlannerScreen(vm: PlannerViewModel) {
 
             val tt = state.timetable
             if (tt != null && state.results.isNotEmpty()) {
-                item { ComparisonTable(state.results) }
-                items(state.results) { OptionCard(it, tt) }
+                item { ComparisonTable(state.results, state.selected, vm::select) }
+                item { JourneyMapCard(state.results.getOrNull(state.selected)?.label.orEmpty(), state.map) }
+                itemsIndexed(state.results) { i, r -> OptionCard(r, tt, selected = i == state.selected) { vm.select(i) } }
             }
             item { Spacer(Modifier.padding(24.dp)) }
         }
@@ -221,16 +226,22 @@ private fun WhenRow(date: LocalDate, time: LocalTime, onDate: (LocalDate) -> Uni
     }
 }
 
-/** The side-by-side view: one row per option, the numbers that decide it. */
+/** The side-by-side view: one row per option, the numbers that decide it. Tap a row to map it. */
 @Composable
-private fun ComparisonTable(rows: List<RouteOption>) {
+private fun ComparisonTable(rows: List<RouteOption>, selected: Int, onSelect: (Int) -> Unit) {
     Card {
         Column(Modifier.padding(12.dp).horizontalScroll(rememberScrollState())) {
             TableRow(listOf("Option", "Leave", "Arrive", "Total", "Wait", "Walk", "Changes"), bold = true)
             HorizontalDivider()
-            rows.forEach { r ->
+            rows.forEachIndexed { i, r ->
                 val j = r.journey
                 TableRow(
+                    modifier = Modifier
+                        .background(if (i == selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                        .clickable(enabled = j != null) { onSelect(i) },
+                    // The highlight follows the phone's colours, so the text must too.
+                    color = if (i == selected) MaterialTheme.colorScheme.onSecondaryContainer else Color.Unspecified,
+                    cells =
                     if (j == null) listOf(r.label, "-", "-", "no service", "", "", "")
                     else listOf(
                         r.label + if (r.sameAsFastest) " (= fastest)" else "",
@@ -248,13 +259,14 @@ private fun ComparisonTable(rows: List<RouteOption>) {
 }
 
 @Composable
-private fun TableRow(cells: List<String>, bold: Boolean = false) {
+private fun TableRow(cells: List<String>, bold: Boolean = false, modifier: Modifier = Modifier, color: Color = Color.Unspecified) {
     val widths = listOf(230, 60, 60, 70, 60, 60, 60)
-    Row(Modifier.padding(vertical = 4.dp)) {
+    Row(modifier.padding(vertical = 4.dp)) {
         cells.forEachIndexed { i, c ->
             Text(
                 c,
                 modifier = Modifier.width(widths[i].dp),
+                color = color,
                 fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal,
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -263,10 +275,17 @@ private fun TableRow(cells: List<String>, bold: Boolean = false) {
 }
 
 @Composable
-private fun OptionCard(option: RouteOption, tt: Timetable) {
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+private fun OptionCard(option: RouteOption, tt: Timetable, selected: Boolean, onSelect: () -> Unit) {
+    Card(
+        onClick = onSelect,
+        enabled = option.journey != null,
+        colors = CardDefaults.cardColors(
+            containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+            disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+        ),
+    ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(option.label, style = MaterialTheme.typography.titleSmall)
+            Text(option.label + if (selected) "  (on the map)" else "", style = MaterialTheme.typography.titleSmall)
             val j = option.journey
             if (j == null) {
                 Text("No trains fit this option after the chosen time.")
