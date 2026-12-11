@@ -58,12 +58,17 @@ data class CalendarDateEntity(
     val added: Boolean,
 )
 
-@Entity(tableName = "transfers", primaryKeys = ["fromStop", "toStop"])
+// Not keyed on the stop pair: the Victorian feed has thousands of trip-to-trip rows at the
+// same Town Hall platform (Metro Tunnel trains carrying on as another line).
+@Entity(tableName = "transfers")
 data class TransferEntity(
+    @PrimaryKey(autoGenerate = true) val rowId: Long = 0,
     val fromStop: String,
     val toStop: String,
     val type: Int,
     val minSeconds: Int?,
+    val fromTrip: String? = null,
+    val toTrip: String? = null,
 )
 
 /** One row describing the last successful import, shown on screen. */

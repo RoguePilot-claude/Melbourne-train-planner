@@ -1,18 +1,57 @@
 package au.trainplanner.routing
 
 /**
- * Earliest-arrival Connection Scan Algorithm (Dibbelt et al., "Connection Scan Algorithm").
+ * Earliest-arrival Connection Scan Algorithm (Dibbelt et al., "Connection Scan Algorithm"),
+ * with fewest trains as the tie-break.
  *
  * One pass over the day's connections, sorted by departure, finds the earliest time you can
- * reach every station. It handles:
+ * reach the target. It handles:
  *  - staying on the same train (no change time needed),
  *  - a minimum change time when switching trains at one station,
- *  - walking links between stations (Flinders Street to Town Hall and so on).
+ *  - walking links between stations (Flinders Street to Town Hall and so on), whose time
+ *    already allows for the change.
  *
- * It optimises arrival time only. For "fewest changes" as a second goal, see RAPTOR in the
- * design notes; the planner instead compares chosen interchanges side by side.
+ * Two details matter on the real timetable:
+ *  - Labels are kept per number of trains ridden ("rounds", as in RAPTOR), so among the
+ *    journeys that arrive earliest the one with the fewest trains is returned.
+ *  - Within a round, a station's label is ranked by when you are *ready to board* there, not
+ *    by when you arrive: a train arriving at 14:57 with a 3 minute change is ready at 15:00,
+ *    which is worse than walking in at 14:59. Ranking by arrival lost such walks and with them
+ *    earlier trains. The target is ranked by arrival.
+ *  - Equal times go to the label with less walking, so a tie never picks a pointless walk
+ *    (State Library to Melbourne Central and back) over staying on a train.
+ *
+ * The Rust port in rust/core/src/router.rs is the same algorithm step for step.
  */
 class ConnectionScanRouter(private val tt: Timetable) {
+
+    /**
+     * How each label was reached: a ride (boarded at [board], alighted at [alight], boarded from
+     * a label in round [fromRound]), optionally followed by a walk from the alighting station.
+     * `alight == NONE` means a walk straight from the origin. [walked] is all walking so far.
+     */
+    private class Labels(size: Int) {
+        val time = IntArray(size) { INF }
+        val walked = IntArray(size)
+        val alight = IntArray(size) { NONE }
+        val board = IntArray(size) { NONE }
+        val fromRound = IntArray(size)
+        val walkFrom = IntArray(size) { NONE }
+        val walkSecs = IntArray(size)
+
+        /** Earlier wins; at equal times, less walking. */
+        fun beats(i: Int, t: Int, walkedSoFar: Int) = t < time[i] || (t == time[i] && walkedSoFar < walked[i])
+
+        fun set(i: Int, t: Int, walkedSoFar: Int, alightAt: Int, boardAt: Int, round: Int, walkFromStation: Int, walkSeconds: Int) {
+            time[i] = t
+            walked[i] = walkedSoFar
+            alight[i] = alightAt
+            board[i] = boardAt
+            fromRound[i] = round
+            walkFrom[i] = walkFromStation
+            walkSecs[i] = walkSeconds
+        }
+    }
 
     /**
      * @param origin station to start from
@@ -20,34 +59,33 @@ class ConnectionScanRouter(private val tt: Timetable) {
      * @param readyAt when the user can board a train at [origin]. Any change or walk time
      *   needed before boarding must already be included.
      * @param firstLine if set, a train boarded at [origin] must be on this line
-     *   (matched against [TripInfo.lineName]).
+     *   (matched against [Timetable.lineOf] for the hop leaving [origin]).
+     * @return the earliest arrival, using as few trains as that arrival allows.
      */
     fun earliestArrival(origin: Int, target: Int, readyAt: Seconds, firstLine: String? = null): Journey? {
         if (origin == target) return null
         val n = tt.stations.size
-        val arrival = IntArray(n) { INF }
-        val ready = IntArray(n) { INF }
-        val inConnection = IntArray(n) { -1 }
-        val inWalkFrom = IntArray(n) { -1 }
-        val inWalkSeconds = IntArray(n)
-        // Where the trip used to reach each station was boarded (index into connections).
-        val inBoard = IntArray(n) { -1 }
-        // Trains ridden to reach each station; breaks ties in favour of fewer changes.
-        val rides = IntArray(n) { INF }
-        val boardedAt = IntArray(tt.trips.size) { -1 }
-        val tripRides = IntArray(tt.trips.size) { INF }
+        val k = MAX_RIDES
+        // ready[r * n + s]: earliest time you can board at s having ridden exactly r trains.
+        val ready = Labels((k + 1) * n)
+        // arrive[r]: earliest arrival at the target with exactly r trains.
+        val arrive = Labels(k + 1)
+        val boardedAt = IntArray(tt.trips.size) { NONE }
+        // Trains ridden, this one included, and walking done, when the trip was boarded.
+        val tripRides = IntArray(tt.trips.size) { Int.MAX_VALUE }
+        val tripWalked = IntArray(tt.trips.size)
+        var best = INF
 
-        arrival[origin] = readyAt
-        ready[origin] = readyAt
-        rides[origin] = 0
-        for (f in tt.footpathsFrom[origin]) {
-            val t = readyAt + f.seconds
-            if (t < arrival[f.to]) {
-                arrival[f.to] = t
-                ready[f.to] = t
-                rides[f.to] = 0
-                inWalkFrom[f.to] = origin
-                inWalkSeconds[f.to] = f.seconds
+        ready.time[origin] = readyAt
+        // With a pinned first line the trip must start on that train, so no walking off first.
+        if (firstLine == null) {
+            for (f in tt.footpathsFrom[origin]) {
+                val t = readyAt + f.seconds
+                if (ready.beats(f.to, t, f.seconds)) ready.set(f.to, t, f.seconds, NONE, NONE, 0, origin, f.seconds)
+                if (f.to == target && arrive.beats(0, t, f.seconds)) {
+                    arrive.set(0, t, f.seconds, NONE, NONE, 0, origin, f.seconds)
+                    best = minOf(best, t)
+                }
             }
         }
 
@@ -55,90 +93,82 @@ class ConnectionScanRouter(private val tt: Timetable) {
         var i = firstDepartureAtOrAfter(readyAt)
         while (i < conns.size) {
             val c = conns[i]
-            if (c.departure >= arrival[target]) break
-            val onBoard = boardedAt[c.trip] != -1
-            val lineOk = firstLine == null || c.from != origin || tt.trips[c.trip].lineName == firstLine
-            val canBoardHere = lineOk && ready[c.from] <= c.departure
-            // Board, or re-board the same train further along if that needs fewer changes.
-            if (canBoardHere && (!onBoard || rides[c.from] + 1 < tripRides[c.trip])) {
-                boardedAt[c.trip] = i
-                tripRides[c.trip] = rides[c.from] + 1
+            if (c.departure >= best) break
+            val lineOk = firstLine == null || c.from != origin || tt.lineOf(c) == firstLine
+            if (lineOk) {
+                // Board, or re-board the same train further along if that needs fewer trains.
+                // Among equal trains, board where less walking came before.
+                var r = 0
+                while (r < k && ready.time[r * n + c.from] > c.departure) r++
+                if (r < k) {
+                    val walked = ready.walked[r * n + c.from]
+                    if (r + 1 < tripRides[c.trip] || (r + 1 == tripRides[c.trip] && walked < tripWalked[c.trip])) {
+                        tripRides[c.trip] = r + 1
+                        tripWalked[c.trip] = walked
+                        boardedAt[c.trip] = i
+                    }
+                }
             }
-            if (boardedAt[c.trip] != -1) {
-                val r = tripRides[c.trip]
-                if (c.arrival < arrival[c.to] || (c.arrival == arrival[c.to] && r < rides[c.to])) {
-                    arrival[c.to] = c.arrival
-                    ready[c.to] = c.arrival + tt.minChangeSeconds[c.to]
-                    rides[c.to] = r
-                    inConnection[c.to] = i
-                    inBoard[c.to] = boardedAt[c.trip]
-                    inWalkFrom[c.to] = -1
-                    for (f in tt.footpathsFrom[c.to]) {
-                        val t = c.arrival + f.seconds
-                        if (t < arrival[f.to] || (t == arrival[f.to] && r < rides[f.to])) {
-                            arrival[f.to] = t
-                            ready[f.to] = t
-                            rides[f.to] = r
-                            inWalkFrom[f.to] = c.to
-                            inWalkSeconds[f.to] = f.seconds
-                            inConnection[f.to] = -1
-                        }
+            if (boardedAt[c.trip] != NONE) {
+                val q = tripRides[c.trip]
+                val board = boardedAt[c.trip]
+                val walked = tripWalked[c.trip]
+                if (c.to == target && arrive.beats(q, c.arrival, walked)) {
+                    arrive.set(q, c.arrival, walked, i, board, q - 1, NONE, 0)
+                    best = minOf(best, c.arrival)
+                }
+                val x = q * n + c.to
+                val afterChange = c.arrival + tt.minChangeSeconds[c.to]
+                if (ready.beats(x, afterChange, walked)) ready.set(x, afterChange, walked, i, board, q - 1, NONE, 0)
+                for (f in tt.footpathsFrom[c.to]) {
+                    val t = c.arrival + f.seconds
+                    val y = q * n + f.to
+                    val w = walked + f.seconds
+                    if (ready.beats(y, t, w)) ready.set(y, t, w, i, board, q - 1, c.to, f.seconds)
+                    if (f.to == target && arrive.beats(q, t, w)) {
+                        arrive.set(q, t, w, i, board, q - 1, c.to, f.seconds)
+                        best = minOf(best, t)
                     }
                 }
             }
             i++
         }
-        if (arrival[target] == INF) return null
+        if (best == INF) return null
 
-        // Walk back from the target to rebuild the legs.
+        // Rebuild from the fewest trains that reach the target at [best]. Each step back goes to
+        // a lower round, so this ends after at most MAX_RIDES steps.
+        var labels = arrive
+        var li = (0..k).first { arrive.time[it] == best }
         val legs = ArrayDeque<Leg>()
-        var s = target
-        var guard = 0
-        while (s != origin) {
-            check(guard++ < n * 2) { "Journey reconstruction did not terminate" }
-            val walkFrom = inWalkFrom[s]
-            if (walkFrom != -1) {
-                val end = arrival[s]
-                legs.addFirst(Leg.Walk(walkFrom, s, end - inWalkSeconds[s], end))
-                s = walkFrom
-            } else {
-                val alight = inConnection[s]
-                check(alight != -1) { "Station ${tt.station(s).name} reached without a leg" }
-                val trip = conns[alight].trip
-                val board = inBoard[s]
-                val stops = tt.tripConnections[trip].count { it in board..alight }
-                legs.addFirst(
-                    Leg.Ride(
-                        from = conns[board].from,
-                        to = s,
-                        start = conns[board].departure,
-                        end = conns[alight].arrival,
-                        trip = trip,
-                        stops = stops,
-                    ),
-                )
-                s = conns[board].from
+        var at = target
+        while (true) {
+            val walkFrom = labels.walkFrom[li]
+            if (walkFrom != NONE) {
+                val end = labels.time[li]
+                legs.addFirst(Leg.Walk(walkFrom, at, end - labels.walkSecs[li], end))
+                at = walkFrom
             }
+            val alight = labels.alight[li]
+            if (alight == NONE) break
+            val board = labels.board[li]
+            val trip = conns[alight].trip
+            val stops = tt.tripConnections[trip].count { it in board..alight }
+            legs.addFirst(
+                Leg.Ride(
+                    from = conns[board].from,
+                    to = at,
+                    start = conns[board].departure,
+                    end = conns[alight].arrival,
+                    trip = trip,
+                    stops = stops,
+                ),
+            )
+            at = conns[board].from
+            if (at == origin) break
+            li = labels.fromRound[li] * n + at
+            labels = ready
         }
-        return Journey(fixWalkTimes(legs.toList()))
-    }
-
-    /**
-     * Arrival labels can improve after a leg was recorded, so a walk's start time may sit
-     * earlier than the ride that feeds it. Shift each walk to start when the previous leg ends.
-     */
-    private fun fixWalkTimes(legs: List<Leg>): List<Leg> {
-        val out = ArrayList<Leg>(legs.size)
-        for (leg in legs) {
-            val prevEnd = out.lastOrNull()?.end
-            if (leg is Leg.Walk && prevEnd != null && leg.start != prevEnd) {
-                val dur = leg.end - leg.start
-                out.add(leg.copy(start = prevEnd, end = prevEnd + dur))
-            } else {
-                out.add(leg)
-            }
-        }
-        return out
+        return Journey(legs.toList())
     }
 
     private fun firstDepartureAtOrAfter(t: Seconds): Int {
@@ -154,5 +184,9 @@ class ConnectionScanRouter(private val tt: Timetable) {
 
     private companion object {
         const val INF = Int.MAX_VALUE
+        const val NONE = -1
+
+        /** Most trains in one journey. Melbourne metro trips need four or five at most. */
+        const val MAX_RIDES = 10
     }
 }

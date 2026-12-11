@@ -23,6 +23,12 @@ data class Connection(
     val departure: Seconds,
     val arrival: Seconds,
     val trip: Int,
+    /**
+     * The line this hop runs as, when it differs from the trip's own: a train that carries
+     * on as another line (Cranbourne becomes Sunbury at Town Hall) is one trip whose later
+     * hops name the new line. Null means [TripInfo.lineName].
+     */
+    val line: String? = null,
 )
 
 /** A trip, with the line name shown to the user (for example "Upfield" or "Pakenham"). */
@@ -31,7 +37,15 @@ data class TripInfo(
     val gtfsId: String,
     val lineName: String,
     val headsign: String,
+    /**
+     * For a train that carries on as another trip (see [Connection.line]): where each part
+     * starts and its headsign, in order. Empty for an ordinary trip.
+     */
+    val parts: List<TripPart> = emptyList(),
 )
+
+/** One part of a train that carries on as another trip: from [startsAt] it shows [headsign]. */
+data class TripPart(val startsAt: Seconds, val headsign: String)
 
 /**
  * A walk between two different stations, such as Flinders Street to Town Hall.
@@ -105,11 +119,45 @@ class Timetable(
         return result
     }
 
+    /** Where the train is going, for the part of it this ride boards. */
+    fun headsignFor(ride: Leg.Ride): String {
+        val trip = trips[ride.trip]
+        return trip.parts.lastOrNull { it.startsAt <= ride.start }?.headsign ?: trip.headsign
+    }
+
+    /** The line a hop runs as. */
+    fun lineOf(c: Connection): String = c.line ?: trips[c.trip].lineName
+
     /** Names of the lines whose trains leave [station]. */
     fun linesAt(station: Int): Set<String> {
         val result = HashSet<String>()
-        for (c in connections) if (c.from == station) result.add(trips[c.trip].lineName)
+        for (c in connections) if (c.from == station) result.add(lineOf(c))
         return result
+    }
+
+    /**
+     * Every line you can be on without changing trains after boarding at [station],
+     * including lines a train turns into further along (Cranbourne carrying on as Sunbury).
+     */
+    fun linesWithoutChangingFrom(station: Int): Set<String> {
+        val result = HashSet<String>()
+        for (t in tripsServing(station)) for (ci in tripConnections[t]) result.add(lineOf(connections[ci]))
+        return result
+    }
+
+    /**
+     * The lines a ride is on, in order, each with the station where it starts. More than
+     * one entry means the train carries on as another line partway, without a change.
+     */
+    fun rideSegments(ride: Leg.Ride): List<Pair<String, Int>> {
+        val out = mutableListOf<Pair<String, Int>>()
+        for (ci in tripConnections[ride.trip]) {
+            val c = connections[ci]
+            if (c.departure < ride.start || c.arrival > ride.end) continue
+            val line = lineOf(c)
+            if (out.lastOrNull()?.first != line) out.add(line to c.from)
+        }
+        return out.ifEmpty { listOf(trips[ride.trip].lineName to ride.from) }
     }
 
     fun tripsServing(station: Int): Set<Int> {
@@ -120,6 +168,9 @@ class Timetable(
 
     companion object {
         const val DEFAULT_MIN_CHANGE: Seconds = 180
+
+        /** Rail replacement buses are named "<line> replacement bus" by the gtfs module. */
+        fun isReplacementBus(line: String): Boolean = line.endsWith("replacement bus", ignoreCase = true)
 
         fun normaliseName(name: String): String = name
             .lowercase()

@@ -2,6 +2,7 @@ package au.trainplanner.gtfs
 
 import au.trainplanner.routing.Interchange
 import au.trainplanner.routing.Planner
+import au.trainplanner.routing.describe
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.StringReader
@@ -116,6 +117,17 @@ class GtfsTest {
     }
 
     @Test
+    fun `the metro feed can be copied out of the Victorian zip and read on its own`() {
+        val out = ByteArrayOutputStream()
+        assertTrue(GtfsReader().extractFeedZip(ByteArrayInputStream(victorianZip()), out))
+        assertTrue(out.toByteArray().contentEquals(innerFeed()))
+        val g = InMemoryGtfs().also { GtfsReader().read(ByteArrayInputStream(out.toByteArray()), it) }
+        assertEquals(14, g.stopTimes.size)
+        // A plain feed has no numbered folder to copy out.
+        assertTrue(!GtfsReader().extractFeedZip(ByteArrayInputStream(innerFeed()), ByteArrayOutputStream()))
+    }
+
+    @Test
     fun `plain GTFS zip works too`() {
         val g = InMemoryGtfs().also { GtfsReader().read(ByteArrayInputStream(innerFeed()), it) }
         assertEquals(5, g.trips.size)
@@ -169,5 +181,50 @@ class GtfsTest {
         val late = tt.trips.single { it.gtfsId == "LATE@prev" }
         val first = tt.connections.first { it.trip == late.index }
         assertEquals(20 * 60, first.departure)
+    }
+
+    @Test
+    fun `in-seat transfers make one train, so staying on board through Town Hall is not a change`() {
+        // Metro Tunnel style: the feed splits one train into a Cranbourne trip ending at Town
+        // Hall and a Sunbury trip starting there, joined by a transfer_type 4 row.
+        val files = mapOf(
+            "stops.txt" to stops,
+            "routes.txt" to "route_id,route_short_name,route_long_name,route_type\nCBE,Cranbourne,Cranbourne Line,2\nSUY,Sunbury,Sunbury Line,2",
+            "trips.txt" to "route_id,service_id,trip_id,trip_headsign\nCBE,WD,C1,West Footscray via Metro Tunnel\nSUY,WD,S1,West Footscray",
+            "stop_times.txt" to """
+                trip_id,arrival_time,departure_time,stop_id,stop_sequence
+                C1,08:00:00,08:00:00,WTL1,1
+                C1,08:24:00,08:24:00,THL1,2
+                S1,08:24:00,08:25:00,THL1,1
+                S1,08:27:00,08:27:00,SLB1,2
+            """.trimIndent(),
+            "calendar.txt" to calendar,
+            "transfers.txt" to "from_stop_id,to_stop_id,from_route_id,to_route_id,from_trip_id,to_trip_id,transfer_type,min_transfer_time\n" +
+                "THL1,THL1,CBE,SUY,C1,S1,4,",
+        ).mapValues { "${it.value}\n".toByteArray() }
+        val gtfs = InMemoryGtfs().also { GtfsReader().read(ByteArrayInputStream(zip(files)), it) }
+        assertEquals("C1" to "S1", gtfs.transfers.single().let { it.fromTrip to it.toTrip })
+
+        val tt = TimetableBuilder.build(gtfs, friday).timetable
+        assertEquals(listOf("C1+S1"), tt.trips.map { it.gtfsId })
+        val j = assertNotNull(
+            Planner(tt).fastest(tt.stationByName("Westall")!!.index, tt.stationByName("State Library")!!.index, 7 * 3600 + 55 * 60),
+        )
+        assertEquals(0, j.changes)
+        val segments = tt.rideSegments(j.rides.single()).map { (line, at) -> line to tt.station(at).name }
+        assertEquals(listOf("Cranbourne" to "Westall", "Sunbury" to "Town Hall"), segments)
+        assertTrue("becomes Sunbury at Town Hall" in j.describe(tt), j.describe(tt))
+        assertEquals("West Footscray via Metro Tunnel", tt.headsignFor(j.rides.single()))
+        // Boarding at Town Hall is the Sunbury part, with its own headsign.
+        val fromTownHall = assertNotNull(
+            Planner(tt).fastest(tt.stationByName("Town Hall")!!.index, tt.stationByName("State Library")!!.index, 8 * 3600),
+        )
+        assertEquals("West Footscray", tt.headsignFor(fromTownHall.rides.single()))
+    }
+
+    @Test
+    fun `replacement buses are named after their line`() {
+        assertEquals("Upfield replacement bus", TimetableBuilder.lineName(GtfsRoute("R", "Replacement Bus", "Upfield Line", 400), "R"))
+        assertEquals("Upfield", TimetableBuilder.lineName(GtfsRoute("U", "Upfield", "Upfield Line", 400), "U"))
     }
 }

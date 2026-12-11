@@ -1,0 +1,131 @@
+//! Desktop check of the Rust planner against the real timetable, no phone needed.
+//!
+//!   trainplanner <gtfs.zip|feed.cache> <from> <to> [HH:MM] [YYYY-MM-DD]
+//!       [--via 'Caulfield:Frankston;Town Hall>Flinders Street'] [--links walking_links.txt]
+//!       [--save-cache feed.cache]
+//!
+//! Same arguments and output layout as the Kotlin `:gtfs:run` check, so the two can be diffed.
+
+use std::path::Path;
+use std::process::exit;
+use std::time::Instant;
+use trainplanner_core::planner::label_all;
+use trainplanner_core::{clock, links, parse_clock, timetable, Date, Feed, Interchange, Planner, RouteOption};
+
+fn main() {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut option = |name: &str| -> Option<String> {
+        let i = args.iter().position(|a| a == name)?;
+        if i + 1 >= args.len() {
+            return None;
+        }
+        let v = args.remove(i + 1);
+        args.remove(i);
+        Some(v)
+    };
+    let via = option("--via");
+    let links_file = option("--links");
+    let save_cache = option("--save-cache");
+    if args.len() < 3 {
+        eprintln!("Usage: <gtfs.zip|feed.cache> <from> <to> [HH:MM] [YYYY-MM-DD] [--via 'Station:Line;A>B'] [--links file] [--save-cache file]");
+        exit(2);
+    }
+    let time = args.get(3).map(|t| parse_clock(t).unwrap_or_else(|| die(&format!("Bad time {t}")))).unwrap_or(8 * 3600);
+    let date = args
+        .get(4)
+        .map(|d| Date::parse_iso(d).unwrap_or_else(|| die(&format!("Bad date {d}"))))
+        .unwrap_or_else(|| die("Give a date, YYYY-MM-DD"));
+    let links = match links_file {
+        Some(f) => links::parse(&std::fs::read_to_string(f).unwrap_or_else(|e| die(&e.to_string()))),
+        None => links::defaults(),
+    };
+
+    let started = Instant::now();
+    let src = Path::new(&args[0]);
+    let feed = if src.extension().is_some_and(|e| e == "zip") { Feed::read_zip_file(src) } else { Feed::load_cache(src) }
+        .unwrap_or_else(|e| die(&e.to_string()));
+    println!(
+        "Read {} stops, {} trips, {} stop times in {:.1}s",
+        feed.stops.len(),
+        feed.trips.len(),
+        feed.stop_time_count(),
+        started.elapsed().as_secs_f64()
+    );
+    if let Some(c) = save_cache {
+        feed.save_cache(Path::new(&c)).unwrap_or_else(|e| die(&e.to_string()));
+        println!("Saved cache to {c}");
+    }
+
+    let t0 = Instant::now();
+    let build = timetable::build(&feed, date, &links);
+    let tt = &build.timetable;
+    for w in &build.warnings {
+        println!("Warning: {w}");
+    }
+    println!(
+        "{date}: {} trips, {} connections, {} stations (built in {} ms)",
+        tt.trips.len(),
+        tt.connections.len(),
+        tt.stations.len(),
+        t0.elapsed().as_millis()
+    );
+
+    let find = |name: &str| -> u32 {
+        tt.station_by_name(name).unwrap_or_else(|| {
+            let close: Vec<_> =
+                tt.stations.iter().filter(|s| s.name.to_lowercase().contains(&name.to_lowercase())).map(|s| s.name.as_str()).take(10).collect();
+            die(&format!("No station called \"{name}\". Close matches: {close:?}"))
+        })
+    };
+    let from = find(&args[1]);
+    let to = find(&args[2]);
+    let planner = Planner::new(tt);
+    let t1 = Instant::now();
+    let rows: Vec<RouteOption> = match via {
+        None => planner.compare(from, to, time, None, 45),
+        Some(spec) => {
+            let pinned: Vec<Interchange> = spec
+                .split(';')
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(|part| {
+                    let (stations, line) = match part.split_once(':') {
+                        Some((s, l)) => (s, Some(l.trim())),
+                        None => (part, None),
+                    };
+                    let (a, b) = stations.split_once('>').unwrap_or((stations, stations));
+                    let board_line = line.filter(|l| !l.is_empty()).map(|l| tt.line_id(l).unwrap_or_else(|| die(&format!("No line called {l}"))));
+                    Interchange { alight: find(a.trim()), board: find(b.trim()), board_line }
+                })
+                .collect();
+            vec![
+                RouteOption { label: "Fastest".into(), interchanges: vec![], journey: planner.fastest(from, to, time), same_as_fastest: false },
+                RouteOption {
+                    label: label_all(&pinned, tt),
+                    journey: planner.via(from, to, time, &pinned),
+                    interchanges: pinned,
+                    same_as_fastest: false,
+                },
+            ]
+        }
+    };
+    let planned_ms = t1.elapsed().as_millis();
+    println!("\n{} to {}, leaving after {} on {date}\n", tt.station(from).name, tt.station(to).name, clock(time));
+    for r in &rows {
+        println!("== {}{}", r.label, if r.same_as_fastest { " (same as fastest)" } else { "" });
+        match &r.journey {
+            None => println!("   no service"),
+            Some(j) => println!("{}", j.describe(tt).lines().map(|l| format!("   {l}")).collect::<Vec<_>>().join("\n")),
+        }
+        println!();
+    }
+    if let Some(j) = rows.first().and_then(|r| r.journey.as_ref()) {
+        println!("Fastest arrives {}", clock(j.arrival()));
+    }
+    eprintln!("(planned {} options in {planned_ms} ms)", rows.len());
+}
+
+fn die(msg: &str) -> ! {
+    eprintln!("{msg}");
+    exit(1)
+}

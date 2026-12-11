@@ -16,7 +16,7 @@ data class Interchange(val alightAt: Int, val boardAt: Int, val boardLine: Strin
     fun label(tt: Timetable): String = buildString {
         append("Change at ${tt.station(alightAt).name}")
         if (isWalk) append(", walk to ${tt.station(boardAt).name}")
-        if (boardLine != null) append(", $boardLine train")
+        if (boardLine != null) append(", ${vehicleName(boardLine)}")
     }
 }
 
@@ -91,9 +91,13 @@ class Planner(private val tt: Timetable) {
                 if (f.to in toDestination) result.add(Interchange(s, f.to))
             }
         }
-        val originLines = tt.linesAt(origin)
+        val originLines = tt.linesWithoutChangingFrom(origin)
         for (s in fromOrigin) {
-            for (line in tt.linesAt(s) - originLines) result.add(Interchange(s, s, line))
+            // Replacement buses aren't a choice: they run instead of trains, and the router uses
+            // them anyway where they are the only service.
+            for (line in tt.linesAt(s) - originLines) {
+                if (!Timetable.isReplacementBus(line)) result.add(Interchange(s, s, line))
+            }
         }
         return result.toList()
     }
@@ -121,7 +125,11 @@ class Planner(private val tt: Timetable) {
                 val ic = row.interchanges.single()
                 ic.boardLine == null || (row.journey != null && (limit == null || row.journey.arrival <= limit))
             }
-            .sortedWith(compareBy<RouteOption, Int?>(nullsLast()) { it.journey?.arrival }.thenBy { it.journey?.changes })
+            .sortedWith(
+                compareBy<RouteOption, Int?>(nullsLast()) { it.journey?.arrival }
+                    .thenBy { it.journey?.changes }
+                    .thenBy { it.label },
+            )
         val seen = HashSet<List<Leg>>()
         val unique = rows
             .filter { it.journey == null || seen.add(it.journey.legs) }

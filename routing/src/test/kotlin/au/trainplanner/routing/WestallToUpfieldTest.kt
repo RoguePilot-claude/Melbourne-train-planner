@@ -134,4 +134,12 @@ class WestallToUpfieldTest {
         assertEquals(hm(8, 59), sl.arrival)
         assertEquals(1, sl.changes)
     }
+
+    @Test
+    fun `a pinned line can't be dodged by walking away first`() {
+        // Before the fix, "board an Upfield train at Town Hall" walked to Flinders Street and
+        // caught one there. No Upfield train leaves Town Hall, so there is no such trip.
+        val j = ConnectionScanRouter(tt).earliestArrival(id("Town Hall"), upfield, hm(8, 0), firstLine = "Upfield")
+        assertEquals(null, j)
+    }
 }

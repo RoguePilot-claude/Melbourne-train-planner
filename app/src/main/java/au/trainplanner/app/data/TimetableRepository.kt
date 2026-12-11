@@ -1,6 +1,8 @@
 package au.trainplanner.app.data
 
 import android.content.Context
+import android.os.SystemClock
+import android.util.Log
 import au.trainplanner.app.data.db.AppDatabase
 import au.trainplanner.app.data.db.FeedInfoEntity
 import au.trainplanner.gtfs.GtfsCalendar
@@ -32,18 +34,22 @@ class TimetableRepository(
     private val db: AppDatabase,
 ) {
     private val mutex = Mutex()
-    private var cached: Pair<LocalDate, TimetableBuild>? = null
+    /** The last two days built, so flipping between Today and Tomorrow doesn't rebuild. */
+    private val cached = LinkedHashMap<LocalDate, TimetableBuild>()
 
     suspend fun feedInfo(): FeedInfoEntity? = withContext(Dispatchers.IO) { db.gtfsDao().feedInfo() }
 
     fun invalidate() {
-        cached = null
+        cached.clear()
     }
 
     suspend fun timetableFor(date: LocalDate): TimetableBuild = mutex.withLock {
-        cached?.takeIf { it.first == date }?.let { return it.second }
+        cached[date]?.let { return it }
+        val started = SystemClock.elapsedRealtime()
         val build = withContext(Dispatchers.IO) { load(date) }
-        cached = date to build
+        Log.i("TimetableRepository", "Loaded $date in ${SystemClock.elapsedRealtime() - started} ms")
+        cached[date] = build
+        while (cached.size > 2) cached.remove(cached.keys.first())
         build
     }
 
@@ -67,7 +73,7 @@ class TimetableRepository(
         dao.allRoutes().forEach { gtfs.route(GtfsRoute(it.id, it.shortName, it.longName, it.type)) }
         calendars.forEach(gtfs::calendar)
         dates.forEach(gtfs::calendarDate)
-        dao.allTransfers().forEach { gtfs.transfer(GtfsTransfer(it.fromStop, it.toStop, it.type, it.minSeconds)) }
+        dao.allTransfers().forEach { gtfs.transfer(GtfsTransfer(it.fromStop, it.toStop, it.type, it.minSeconds, it.fromTrip, it.toTrip)) }
 
         val trips = services.toList().chunked(500).flatMap { dao.tripsForServices(it) }
         trips.forEach { gtfs.trip(GtfsTrip(it.id, it.routeId, it.serviceId, it.headsign, it.directionId)) }

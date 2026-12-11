@@ -6,3 +6,8 @@ local.properties
 captures/
 .kotlin/
 *.zip
+
+# Rust
+rust/target/
+*.cache
+rust/android/runtime_libs/

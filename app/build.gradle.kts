@@ -42,6 +42,9 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
+            // Signed with the local debug key so the faster release build can be installed with
+            // adb or from a file. Use a real upload key instead before publishing anywhere.
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
     buildFeatures {

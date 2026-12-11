@@ -1,0 +1,38 @@
+[package]
+name = "trainplanner-android"
+edition.workspace = true
+version.workspace = true
+description = "Melbourne train planner Android app, all Rust (Slint UI)"
+
+[lib]
+name = "trainplanner_android"
+crate-type = ["cdylib"]
+
+[dependencies]
+trainplanner-core = { path = "../core" }
+slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-android-activity-06", "renderer-femtovg", "renderer-software"] }
+ureq = { version = "2", default-features = false, features = ["tls"] }
+libc = "0.2"
+log = "0.4"
+android_logger = "0.14"
+
+[build-dependencies]
+slint-build = "1.19.1"
+
+[package.metadata.android]
+package = "au.trainplanner.rust"
+apk_name = "MelbourneTrainPlannerRust"
+build_targets = ["aarch64-linux-android", "x86_64-linux-android"]
+# Slint draws with Skia (C++), which needs the NDK's libc++_shared.so in the APK.
+# build-apk.sh copies it here from your NDK before building.
+runtime_libs = "runtime_libs"
+
+[package.metadata.android.sdk]
+min_sdk_version = 26
+target_sdk_version = 35
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.INTERNET"
+
+[package.metadata.android.application]
+label = "Trains (Rust)"

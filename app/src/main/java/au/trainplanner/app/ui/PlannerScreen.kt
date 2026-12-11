@@ -35,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -46,6 +47,7 @@ import au.trainplanner.routing.RouteOption
 import au.trainplanner.routing.Station
 import au.trainplanner.routing.Timetable
 import au.trainplanner.routing.toClock
+import au.trainplanner.routing.vehicleName
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeParseException
@@ -74,7 +76,12 @@ fun PlannerScreen(vm: PlannerViewModel) {
                 }
                 state.busy?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall)
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    val fraction = state.progress
+                    if (fraction != null) {
+                        LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
                 }
                 state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 state.warnings.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
@@ -133,6 +140,15 @@ private fun StationPicker(label: String, stations: List<Station>, selected: Stat
         val q = query.trim()
         if (q.isEmpty()) stations else stations.filter { it.name.contains(q, ignoreCase = true) }
     }.take(30)
+    // A typed name that matches a station exactly counts as picking it, even when it was typed
+    // before the timetable finished loading.
+    LaunchedEffect(query, stations) {
+        val exact = stations.firstOrNull { it.name.equals(query.trim(), ignoreCase = true) }
+        if (exact != null && exact.gtfsId != selected?.gtfsId) {
+            expanded = false
+            onPick(exact)
+        }
+    }
 
     ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
         OutlinedTextField(
@@ -259,11 +275,14 @@ private fun OptionCard(option: RouteOption, tt: Timetable) {
             for (leg in j.legs) {
                 when (leg) {
                     is Leg.Ride -> {
-                        val trip = tt.trips[leg.trip]
+                        val segs = tt.rideSegments(leg)
+                        val carriesOn = segs.drop(1).joinToString("") { (line, at) ->
+                            "\n      becomes $line at ${tt.station(at).name}, stay on board"
+                        }
                         Text(
-                            "${leg.start.toClock()}  ${trip.lineName} train to ${trip.headsign}\n" +
+                            "${leg.start.toClock()}  ${vehicleName(segs.first().first)} to ${tt.headsignFor(leg)}\n" +
                                 "      ${tt.station(leg.from).name} to ${tt.station(leg.to).name}, " +
-                                "arrive ${leg.end.toClock()} (${leg.stops} stops)",
+                                "arrive ${leg.end.toClock()} (${leg.stops} stop${if (leg.stops == 1) "" else "s"})" + carriesOn,
                         )
                     }
                     is Leg.Walk -> Text(

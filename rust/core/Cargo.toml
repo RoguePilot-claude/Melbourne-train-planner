@@ -1,0 +1,11 @@
+[package]
+name = "trainplanner-core"
+edition.workspace = true
+version.workspace = true
+description = "Melbourne train planner: GTFS reading, timetable building, Connection Scan routing"
+
+[dependencies]
+zip = { version = "2", default-features = false, features = ["deflate"] }
+csv = "1"
+serde = { version = "1", features = ["derive"] }
+bincode = "1"

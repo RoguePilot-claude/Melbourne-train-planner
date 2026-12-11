@@ -10,7 +10,7 @@ import androidx.room.RoomDatabase
         StopEntity::class, RouteEntity::class, TripEntity::class, StopTimeEntity::class,
         CalendarEntity::class, CalendarDateEntity::class, TransferEntity::class, FeedInfoEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {

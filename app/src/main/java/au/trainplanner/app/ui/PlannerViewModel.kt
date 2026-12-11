@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import au.trainplanner.app.BuildConfig
 import au.trainplanner.app.TrainPlannerApp
+import au.trainplanner.app.data.importer.ImportProgress
 import au.trainplanner.routing.Interchange
 import au.trainplanner.routing.Planner
 import au.trainplanner.routing.RouteOption
@@ -13,6 +14,9 @@ import au.trainplanner.routing.Station
 import au.trainplanner.routing.Timetable
 import au.trainplanner.routing.label
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -29,6 +33,8 @@ data class Suggestion(val interchange: Interchange, val label: String)
 data class PlannerUiState(
     val feedSummary: String = "No timetable loaded yet",
     val busy: String? = null,
+    /** 0..1 while an import knows its size; null shows a moving bar. */
+    val progress: Float? = null,
     val error: String? = null,
     val warnings: List<String> = emptyList(),
     val stations: List<Station> = emptyList(),
@@ -48,6 +54,9 @@ data class PlannerUiState(
 class PlannerViewModel(app: Application) : AndroidViewModel(app) {
     private val deps = app as TrainPlannerApp
     private val _state = MutableStateFlow(PlannerUiState())
+    /** The day being loaded; a newer request cancels it so a slow older day can't win. */
+    private var loadJob: Job? = null
+    private var suggestJob: Job? = null
     val state: StateFlow<PlannerUiState> = _state
 
     init {
@@ -62,17 +71,31 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
         deps.importer.importFromUri(uri, progress)
     }
 
-    private fun runImport(what: String, block: suspend ((Long) -> Unit) -> Long) {
+    private fun runImport(what: String, block: suspend ((ImportProgress) -> Unit) -> Long) {
         viewModelScope.launch {
-            _state.update { it.copy(busy = "$what…", error = null) }
+            _state.update { it.copy(busy = "$what…", progress = null, error = null) }
             try {
-                block { rows -> _state.update { it.copy(busy = "$what… ${rows / 1000}k stop times") } }
+                block { p ->
+                    val text = if (p.saving) {
+                        "Saving timetable… ${p.stopTimes / 1000}k train times"
+                    } else {
+                        val size = if (p.totalBytes > 0) " of ${p.totalBytes / 1_000_000}" else ""
+                        "$what… ${p.bytes / 1_000_000}$size MB"
+                    }
+                    _state.update {
+                        it.copy(
+                            busy = text,
+                            progress = if (p.totalBytes > 0) (p.bytes.toFloat() / p.totalBytes).coerceIn(0f, 1f) else null,
+                        )
+                    }
+                }
+                _state.update { it.copy(progress = null) }
                 deps.repository.invalidate()
                 refreshFeed()
             } catch (e: Exception) {
                 _state.update { it.copy(error = e.message ?: e.toString()) }
             } finally {
-                _state.update { it.copy(busy = null) }
+                _state.update { it.copy(busy = null, progress = null) }
             }
         }
     }
@@ -85,8 +108,13 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
                 ", covers ${LocalDate.ofEpochDay(info.firstDayEpoch)} to ${LocalDate.ofEpochDay(info.lastDayEpoch)}"
             } else ""
             _state.update { it.copy(feedSummary = "Timetable loaded $stamp$range") }
-            loadDay(_state.value.date)
+            startLoad(_state.value.date)
         }
+    }
+
+    private fun startLoad(date: LocalDate) {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch { loadDay(date) }
     }
 
     private suspend fun loadDay(date: LocalDate) {
@@ -108,10 +136,13 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
             updateSuggestions()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             _state.update { it.copy(error = e.message ?: e.toString()) }
         } finally {
-            _state.update { it.copy(busy = null) }
+            // A cancelled load leaves "busy" to the load that replaced it.
+            if (currentCoroutineContext().isActive) _state.update { it.copy(busy = null) }
         }
     }
 
@@ -134,7 +165,7 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setDate(date: LocalDate) {
         _state.update { it.copy(date = date, results = emptyList()) }
-        viewModelScope.launch { loadDay(date) }
+        startLoad(date)
     }
 
     /** Tapping a suggestion pins it (added at the end) or unpins it. */
@@ -158,7 +189,8 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
         val tt = s.timetable ?: return
         val o = s.origin ?: return
         val d = s.destination ?: return
-        viewModelScope.launch {
+        suggestJob?.cancel()
+        suggestJob = viewModelScope.launch {
             val list = withContext(Dispatchers.Default) {
                 Planner(tt).suggestInterchanges(o.index, d.index)
                     .map { Suggestion(it, it.label(tt)) }
