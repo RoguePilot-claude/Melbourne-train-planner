@@ -46,6 +46,7 @@ import au.trainplanner.routing.RouteOption
 import au.trainplanner.routing.Station
 import au.trainplanner.routing.Timetable
 import au.trainplanner.routing.toClock
+import au.trainplanner.routing.vehicleName
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeParseException
@@ -259,11 +260,14 @@ private fun OptionCard(option: RouteOption, tt: Timetable) {
             for (leg in j.legs) {
                 when (leg) {
                     is Leg.Ride -> {
-                        val trip = tt.trips[leg.trip]
+                        val segs = tt.rideSegments(leg)
+                        val carriesOn = segs.drop(1).joinToString("") { (line, at) ->
+                            "\n      becomes $line at ${tt.station(at).name}, stay on board"
+                        }
                         Text(
-                            "${leg.start.toClock()}  ${trip.lineName} train to ${trip.headsign}\n" +
+                            "${leg.start.toClock()}  ${vehicleName(segs.first().first)} to ${tt.headsignFor(leg)}\n" +
                                 "      ${tt.station(leg.from).name} to ${tt.station(leg.to).name}, " +
-                                "arrive ${leg.end.toClock()} (${leg.stops} stops)",
+                                "arrive ${leg.end.toClock()} (${leg.stops} stops)" + carriesOn,
                         )
                     }
                     is Leg.Walk -> Text(

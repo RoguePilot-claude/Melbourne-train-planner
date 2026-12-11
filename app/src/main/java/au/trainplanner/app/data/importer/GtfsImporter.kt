@@ -97,7 +97,7 @@ class GtfsImporter(
                 override fun calendarDate(d: GtfsCalendarDate) =
                     dates.add(CalendarDateEntity(d.serviceId, d.date.toEpochDay(), d.added))
                 override fun transfer(t: GtfsTransfer) =
-                    transfers.add(TransferEntity(t.fromStop, t.toStop, t.type, t.minSeconds))
+                    transfers.add(TransferEntity(fromStop = t.fromStop, toStop = t.toStop, type = t.type, minSeconds = t.minSeconds, fromTrip = t.fromTrip, toTrip = t.toTrip))
                 override fun finished() {
                     listOf(stops, routes, trips, stopTimes, calendars, dates, transfers).forEach { it.flush() }
                     dao.insertFeedInfo(

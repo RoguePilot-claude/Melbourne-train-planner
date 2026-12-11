@@ -20,7 +20,7 @@ class ConnectionScanRouter(private val tt: Timetable) {
      * @param readyAt when the user can board a train at [origin]. Any change or walk time
      *   needed before boarding must already be included.
      * @param firstLine if set, a train boarded at [origin] must be on this line
-     *   (matched against [TripInfo.lineName]).
+     *   (matched against [Timetable.lineOf] for the hop leaving [origin]).
      */
     fun earliestArrival(origin: Int, target: Int, readyAt: Seconds, firstLine: String? = null): Journey? {
         if (origin == target) return null
@@ -40,7 +40,9 @@ class ConnectionScanRouter(private val tt: Timetable) {
         arrival[origin] = readyAt
         ready[origin] = readyAt
         rides[origin] = 0
-        for (f in tt.footpathsFrom[origin]) {
+        // With a pinned first line the trip must start on that train, so no walking off first.
+        val originWalks = if (firstLine == null) tt.footpathsFrom[origin] else emptyList()
+        for (f in originWalks) {
             val t = readyAt + f.seconds
             if (t < arrival[f.to]) {
                 arrival[f.to] = t
@@ -57,7 +59,7 @@ class ConnectionScanRouter(private val tt: Timetable) {
             val c = conns[i]
             if (c.departure >= arrival[target]) break
             val onBoard = boardedAt[c.trip] != -1
-            val lineOk = firstLine == null || c.from != origin || tt.trips[c.trip].lineName == firstLine
+            val lineOk = firstLine == null || c.from != origin || tt.lineOf(c) == firstLine
             val canBoardHere = lineOk && ready[c.from] <= c.departure
             // Board, or re-board the same train further along if that needs fewer changes.
             if (canBoardHere && (!onBoard || rides[c.from] + 1 < tripRides[c.trip])) {

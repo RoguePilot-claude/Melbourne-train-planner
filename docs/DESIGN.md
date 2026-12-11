@@ -55,6 +55,22 @@ the earliest arrival at every station. Rules:
 - walking links are footpaths: arrive at Melbourne Central, and State Library becomes
   reachable 4 minutes later.
 
+### Trains that carry on as another line (in-seat transfers)
+
+The Victorian feed splits every Metro Tunnel train at Town Hall: a Cranbourne or Pakenham
+trip ends there and a separate Sunbury trip starts on the same platform at the same
+minute (and the other way round). `transfers.txt` joins the two halves with
+`transfer_type` 4, "stay in your seat" (about 14,300 rows, all of them in-seat links).
+The builder follows these links and builds each chain as **one** router trip, so riding
+Westall to Arden is one train, not a change at Town Hall. Every hop keeps the line it
+runs as (`Connection.line`), so the trip still shows "Cranbourne train ... becomes
+Sunbury at Town Hall", a pinned "Sunbury train" still means a Sunbury hop, and "switch
+line" suggestions skip lines you can reach without changing.
+
+Without this, State Library and Arden were not reachable from Westall without a
+"change", so the State Library/Melbourne Central and Arden/North Melbourne options never
+appeared for Westall to Upfield.
+
 ### Pinned interchange ("change at Flinders Street")
 
 `Planner.via(origin, destination, time, Interchange(alightAt, boardAt))` runs CSA twice:
@@ -65,7 +81,8 @@ interchange.
 
 ### Pinning a line, and more than one change
 
-An `Interchange` can carry `boardLine`, the line the next train must be on. "Change at
+An `Interchange` can carry `boardLine`, the line the next train must be on (and the
+search may not walk off to another station before boarding it). "Change at
 Caulfield" alone could just mean the next tunnel train; "change at Caulfield, Frankston
 train" forces the switch into the City Loop. `Planner.via` takes a list of interchanges
 and chains the searches, so "Caulfield (Frankston), then Flinders Street" works. The part
@@ -85,7 +102,7 @@ station on the way where a line that doesn't serve the origin leaves (Caulfield 
 Frankston train). For Westall to Upfield that's State Library/Melbourne Central, Town
 Hall/Flinders Street, Arden/North Melbourne and Caulfield onto Frankston. Switch-line
 rows that find no trip, or arrive more than 45 minutes after the fastest, are dropped.
-Rows are sorted by arrival, then by number of changes.
+Rows are sorted by arrival, then number of changes, then label (so the order is stable).
 `compare` returns "Fastest" first, then one row per interchange sorted by arrival; a
 row identical to the fastest trip is kept and flagged so you still see it.
 

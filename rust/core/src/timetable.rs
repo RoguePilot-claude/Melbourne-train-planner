@@ -1,0 +1,538 @@
+//! The router's view of one service day, and the builder that makes it from a [Feed].
+
+use crate::date::Date;
+use crate::gtfs::Feed;
+use crate::links::WalkingLink;
+use crate::{clock, Seconds};
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+pub const DEFAULT_MIN_CHANGE: Seconds = 180;
+const DAY: Seconds = 86_400;
+const MAX_CHAIN: usize = 8;
+
+#[derive(Clone, Debug)]
+pub struct Station {
+    pub gtfs_id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct TripInfo {
+    pub gtfs_id: String,
+    /// Line of the first part, such as "Cranbourne".
+    pub line: u16,
+    pub headsign: String,
+    /// For a train that carries on as another trip: (where each part starts, its headsign).
+    /// Empty for an ordinary trip.
+    pub parts: Vec<(Seconds, String)>,
+}
+
+/// One train hop between two consecutive stops, with the line it runs as on that hop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Connection {
+    pub from: u32,
+    pub to: u32,
+    pub departure: Seconds,
+    pub arrival: Seconds,
+    pub trip: u32,
+    pub line: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Footpath {
+    pub to: u32,
+    pub seconds: Seconds,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Leg {
+    Ride { from: u32, to: u32, start: Seconds, end: Seconds, trip: u32, stops: u32 },
+    Walk { from: u32, to: u32, start: Seconds, end: Seconds },
+}
+
+impl Leg {
+    pub fn from(&self) -> u32 {
+        match *self {
+            Leg::Ride { from, .. } | Leg::Walk { from, .. } => from,
+        }
+    }
+    pub fn to(&self) -> u32 {
+        match *self {
+            Leg::Ride { to, .. } | Leg::Walk { to, .. } => to,
+        }
+    }
+    pub fn start(&self) -> Seconds {
+        match *self {
+            Leg::Ride { start, .. } | Leg::Walk { start, .. } => start,
+        }
+    }
+    pub fn end(&self) -> Seconds {
+        match *self {
+            Leg::Ride { end, .. } | Leg::Walk { end, .. } => end,
+        }
+    }
+    pub fn is_ride(&self) -> bool {
+        matches!(self, Leg::Ride { .. })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Journey {
+    pub legs: Vec<Leg>,
+}
+
+impl Journey {
+    pub fn departure(&self) -> Seconds {
+        self.legs[0].start()
+    }
+    pub fn arrival(&self) -> Seconds {
+        self.legs.last().unwrap().end()
+    }
+    pub fn duration(&self) -> Seconds {
+        self.arrival() - self.departure()
+    }
+    pub fn rides(&self) -> impl Iterator<Item = &Leg> {
+        self.legs.iter().filter(|l| l.is_ride())
+    }
+    pub fn changes(&self) -> usize {
+        self.rides().count().saturating_sub(1)
+    }
+    pub fn walk_seconds(&self) -> Seconds {
+        self.legs.iter().filter(|l| !l.is_ride()).map(|l| l.end() - l.start()).sum()
+    }
+    /// Time standing on platforms between legs, not counting the wait for the first train.
+    pub fn wait_seconds(&self) -> Seconds {
+        self.legs.windows(2).map(|w| (w[1].start() - w[0].end()).max(0)).sum()
+    }
+    /// (got off at, boarded at) for each change of train.
+    pub fn interchanges(&self) -> Vec<(u32, u32)> {
+        let rides: Vec<&Leg> = self.rides().collect();
+        rides.windows(2).map(|w| (w[0].to(), w[1].from())).collect()
+    }
+
+    /// Plain text, the same layout as the Kotlin command-line check.
+    pub fn describe(&self, tt: &Timetable) -> String {
+        let mut s = String::new();
+        for leg in &self.legs {
+            match *leg {
+                Leg::Ride { from, to, start, end, stops, .. } => {
+                    let segs = tt.ride_segments(leg);
+                    s += &format!(
+                        "{} {} {} -> {} {} ({} stops",
+                        clock(start),
+                        vehicle_name(tt.line_name(segs[0].0)),
+                        tt.station(from).name,
+                        tt.station(to).name,
+                        clock(end),
+                        stops
+                    );
+                    for &(line, at) in &segs[1..] {
+                        s += &format!(", becomes {} at {}", tt.line_name(line), tt.station(at).name);
+                    }
+                    s += ")\n";
+                }
+                Leg::Walk { from, to, start, end } => {
+                    s += &format!(
+                        "{} walk {} -> {} ({} min)\n",
+                        clock(start),
+                        tt.station(from).name,
+                        tt.station(to).name,
+                        (end - start) / 60
+                    );
+                }
+            }
+        }
+        s += &format!(
+            "Arrive {}, {} min, {} change(s), {} min waiting, {} min walking",
+            clock(self.arrival()),
+            self.duration() / 60,
+            self.changes(),
+            self.wait_seconds() / 60,
+            self.walk_seconds() / 60
+        );
+        s
+    }
+}
+
+/// "Upfield" becomes "Upfield train"; a replacement bus keeps its own name.
+pub fn vehicle_name(line: &str) -> String {
+    if line.to_ascii_lowercase().contains("bus") {
+        line.to_string()
+    } else {
+        format!("{line} train")
+    }
+}
+
+/// Everything the router needs for one service day.
+pub struct Timetable {
+    pub stations: Vec<Station>,
+    pub trips: Vec<TripInfo>,
+    pub lines: Vec<String>,
+    /// Sorted by departure, then arrival.
+    pub connections: Vec<Connection>,
+    pub footpaths_from: Vec<Vec<Footpath>>,
+    /// For each trip, indexes into [Timetable::connections] in travel order.
+    pub trip_connections: Vec<Vec<u32>>,
+    pub min_change: Vec<Seconds>,
+    by_name: HashMap<String, u32>,
+}
+
+impl Timetable {
+    /// `footpaths` are (from, to, seconds); a walk given one way is made symmetric.
+    pub fn new(
+        stations: Vec<Station>,
+        trips: Vec<TripInfo>,
+        lines: Vec<String>,
+        mut connections: Vec<Connection>,
+        footpaths: &[(u32, u32, Seconds)],
+        min_change: Option<Vec<Seconds>>,
+    ) -> Timetable {
+        let n = stations.len();
+        let min_change = min_change.unwrap_or_else(|| vec![DEFAULT_MIN_CHANGE; n]);
+        assert_eq!(min_change.len(), n, "min_change needs one entry per station");
+        connections.sort_by_key(|c| (c.departure, c.arrival));
+
+        let mut paths: HashMap<(u32, u32), Seconds> = HashMap::new();
+        for &(a, b, s) in footpaths {
+            if a == b {
+                continue;
+            }
+            paths.entry((a, b)).and_modify(|v| *v = (*v).min(s)).or_insert(s);
+            paths.entry((b, a)).or_insert(s);
+        }
+        let mut footpaths_from = vec![Vec::new(); n];
+        let mut sorted: Vec<_> = paths.into_iter().collect();
+        sorted.sort();
+        for ((a, b), s) in sorted {
+            footpaths_from[a as usize].push(Footpath { to: b, seconds: s });
+        }
+
+        let mut trip_connections = vec![Vec::new(); trips.len()];
+        for (i, c) in connections.iter().enumerate() {
+            trip_connections[c.trip as usize].push(i as u32);
+        }
+        for tc in &mut trip_connections {
+            tc.sort_by_key(|&i| connections[i as usize].departure);
+        }
+        let by_name = stations
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (normalise_name(&s.name), i as u32))
+            .rev() // first station wins on a clash
+            .collect();
+        Timetable { stations, trips, lines, connections, footpaths_from, trip_connections, min_change, by_name }
+    }
+
+    pub fn station(&self, i: u32) -> &Station {
+        &self.stations[i as usize]
+    }
+
+    pub fn line_name(&self, line: u16) -> &str {
+        &self.lines[line as usize]
+    }
+
+    pub fn line_id(&self, name: &str) -> Option<u16> {
+        self.lines.iter().position(|l| l.eq_ignore_ascii_case(name)).map(|i| i as u16)
+    }
+
+    /// Finds a station by name, ignoring case and words like "Station".
+    pub fn station_by_name(&self, name: &str) -> Option<u32> {
+        self.by_name.get(&normalise_name(name)).copied()
+    }
+
+    pub fn walk_seconds(&self, from: u32, to: u32) -> Option<Seconds> {
+        self.footpaths_from[from as usize].iter().find(|f| f.to == to).map(|f| f.seconds)
+    }
+
+    pub fn trips_serving(&self, station: u32) -> BTreeSet<u32> {
+        self.connections.iter().filter(|c| c.from == station || c.to == station).map(|c| c.trip).collect()
+    }
+
+    /// Stations served by at least one trip that also serves `station`.
+    pub fn stations_sharing_a_trip_with(&self, station: u32) -> BTreeSet<u32> {
+        let mut out = BTreeSet::new();
+        for t in self.trips_serving(station) {
+            for &ci in &self.trip_connections[t as usize] {
+                let c = &self.connections[ci as usize];
+                out.insert(c.from);
+                out.insert(c.to);
+            }
+        }
+        out
+    }
+
+    /// Lines whose trains leave `station`.
+    pub fn lines_at(&self, station: u32) -> BTreeSet<u16> {
+        self.connections.iter().filter(|c| c.from == station).map(|c| c.line).collect()
+    }
+
+    /// Every line you can be on without changing after boarding at `station`, including the
+    /// line a train turns into further along (Cranbourne carrying on as Sunbury).
+    pub fn lines_without_changing_from(&self, station: u32) -> BTreeSet<u16> {
+        let mut out = BTreeSet::new();
+        for t in self.trips_serving(station) {
+            for &ci in &self.trip_connections[t as usize] {
+                out.insert(self.connections[ci as usize].line);
+            }
+        }
+        out
+    }
+
+    /// Where the train is going, for the part of it this ride boards.
+    pub fn headsign_for(&self, ride: &Leg) -> &str {
+        let Leg::Ride { trip, start, .. } = *ride else { return "" };
+        let t = &self.trips[trip as usize];
+        t.parts.iter().rev().find(|p| p.0 <= start).map(|p| p.1.as_str()).unwrap_or(&t.headsign)
+    }
+
+    /// The lines a ride is on, in order, each with the station where that part starts.
+    pub fn ride_segments(&self, ride: &Leg) -> Vec<(u16, u32)> {
+        let Leg::Ride { trip, start, end, from, .. } = *ride else { return Vec::new() };
+        let mut out: Vec<(u16, u32)> = Vec::new();
+        for &ci in &self.trip_connections[trip as usize] {
+            let c = &self.connections[ci as usize];
+            if c.departure < start || c.arrival > end {
+                continue;
+            }
+            if out.last().map(|l| l.0) != Some(c.line) {
+                out.push((c.line, c.from));
+            }
+        }
+        if out.is_empty() {
+            out.push((self.trips[trip as usize].line, from));
+        }
+        out
+    }
+}
+
+/// Lowercase, without "Railway Station", bracketed parts and punctuation.
+pub fn normalise_name(name: &str) -> String {
+    let lower = name.to_lowercase();
+    let mut no_parens = String::with_capacity(lower.len());
+    let mut depth = 0;
+    for ch in lower.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' if depth > 0 => depth -= 1,
+            _ if depth == 0 => no_parens.push(ch),
+            _ => {}
+        }
+    }
+    let mut words: Vec<&str> = Vec::new();
+    for w in no_parens.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()) {
+        if w == "station" {
+            if matches!(words.last(), Some(&"railway") | Some(&"train")) {
+                words.pop();
+            }
+            continue;
+        }
+        words.push(w);
+    }
+    words.join(" ")
+}
+
+/// "Flinders Street Railway Station (Melbourne City)" becomes "Flinders Street".
+pub fn display_name(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    if s.ends_with(')') {
+        if let Some(i) = s.rfind('(') {
+            s.truncate(i);
+            s = s.trim_end().to_string();
+        }
+    }
+    for suffix in [" railway station", " station"] {
+        if s.to_lowercase().ends_with(suffix) {
+            s.truncate(s.len() - suffix.len());
+            break;
+        }
+    }
+    s.trim().to_string()
+}
+
+/// Rail replacement buses are named "<line> replacement bus" by [route_line_name].
+pub fn is_replacement_bus(line: &str) -> bool {
+    line.to_ascii_lowercase().ends_with("replacement bus")
+}
+
+/// The name shown for a route; "Replacement Bus" routes become "Upfield replacement bus".
+pub fn route_line_name(short: &str, long: &str, fallback: &str) -> String {
+    let short = short.trim();
+    let long = long.trim().trim_end_matches(" Line").trim();
+    if short.eq_ignore_ascii_case("Replacement Bus") && !long.is_empty() {
+        format!("{long} replacement bus")
+    } else if !short.is_empty() {
+        short.to_string()
+    } else if !long.is_empty() {
+        long.to_string()
+    } else {
+        fallback.to_string()
+    }
+}
+
+pub struct TimetableBuild {
+    pub timetable: Timetable,
+    pub warnings: Vec<String>,
+}
+
+/// Active service indexes for a day: calendar.txt plus calendar_dates.txt exceptions.
+pub fn active_services(feed: &Feed, date: Date) -> HashSet<u32> {
+    let bit = 1u8 << date.weekday();
+    let mut active: HashSet<u32> =
+        feed.calendars.iter().filter(|c| c.days & bit != 0 && c.start <= date && date <= c.end).map(|c| c.service).collect();
+    for e in feed.calendar_dates.iter().filter(|e| e.date == date) {
+        if e.added {
+            active.insert(e.service);
+        } else {
+            active.remove(&e.service);
+        }
+    }
+    active
+}
+
+/// Builds one day's timetable. Platforms are grouped into stations; trips from the day
+/// before that run past midnight are included, shifted back 24 hours; trips joined by
+/// in-seat transfers become one train; walks come from transfers.txt (type 2) and `links`.
+pub fn build(feed: &Feed, date: Date, links: &[WalkingLink]) -> TimetableBuild {
+    let mut warnings = Vec::new();
+    let today = active_services(feed, date);
+    let yesterday = active_services(feed, date.add_days(-1));
+
+    let mut station_index: HashMap<u32, u32> = HashMap::new();
+    let mut stations: Vec<Station> = Vec::new();
+    let mut index_of = |stop: u32, stations: &mut Vec<Station>| -> u32 {
+        let st = feed.station_of(stop);
+        *station_index.entry(st).or_insert_with(|| {
+            let s = &feed.stops[st as usize];
+            stations.push(Station { gtfs_id: s.id.clone(), name: display_name(&s.name) });
+            stations.len() as u32 - 1
+        })
+    };
+
+    let mut lines: Vec<String> = Vec::new();
+    let mut line_ix: HashMap<String, u16> = HashMap::new();
+    let mut route_line: Vec<u16> = Vec::with_capacity(feed.routes.len());
+    for r in &feed.routes {
+        let name = route_line_name(&r.short_name, &r.long_name, &r.id);
+        let id = *line_ix.entry(name.clone()).or_insert_with(|| {
+            lines.push(name);
+            lines.len() as u16 - 1
+        });
+        route_line.push(id);
+    }
+
+    let mut continues_as: HashMap<u32, u32> = HashMap::new();
+    for tr in feed.transfers.iter().filter(|t| t.is_in_seat()) {
+        continues_as.entry(tr.from_trip.unwrap()).or_insert(tr.to_trip.unwrap());
+    }
+
+    let mut trips = Vec::new();
+    let mut connections = Vec::new();
+    for (offset, services) in [(0, &today), (-DAY, &yesterday)] {
+        let active = |t: u32| services.contains(&feed.trips[t as usize].service);
+        let continued: HashSet<u32> =
+            continues_as.iter().filter(|(&a, &b)| active(a) && active(b)).map(|(_, &b)| b).collect();
+        for head in 0..feed.trips.len() as u32 {
+            if !active(head) || continued.contains(&head) {
+                continue;
+            }
+            let mut chain = vec![head];
+            while chain.len() < MAX_CHAIN {
+                match continues_as.get(chain.last().unwrap()) {
+                    Some(&next) if active(next) && !chain.contains(&next) => chain.push(next),
+                    _ => break,
+                }
+            }
+            // (from stop time, to stop time, line)
+            let mut hops = Vec::new();
+            let mut parts = Vec::new();
+            let mut prev_last = None;
+            for &part in &chain {
+                let times = &feed.stop_times[part as usize];
+                if times.is_empty() {
+                    continue;
+                }
+                let line = route_line[feed.trips[part as usize].route as usize];
+                parts.push((times[0].departure + offset, feed.trips[part as usize].headsign.clone()));
+                if let Some(p) = prev_last {
+                    let p: crate::gtfs::StopTime = p;
+                    if feed.station_of(p.stop) != feed.station_of(times[0].stop) {
+                        hops.push((p, times[0], line));
+                    }
+                }
+                for w in times.windows(2) {
+                    hops.push((w[0], w[1], line));
+                }
+                prev_last = Some(*times.last().unwrap());
+            }
+            hops.retain(|(a, b, _)| a.departure + offset >= 0 && b.arrival >= a.departure);
+            if hops.is_empty() {
+                continue;
+            }
+            let t = trips.len() as u32;
+            let head_trip = &feed.trips[head as usize];
+            let id = chain.iter().map(|&c| feed.trips[c as usize].id.as_str()).collect::<Vec<_>>().join("+");
+            trips.push(TripInfo {
+                gtfs_id: if offset == 0 { id } else { format!("{id}@prev") },
+                line: route_line[head_trip.route as usize],
+                headsign: head_trip.headsign.clone(),
+                parts: if parts.len() > 1 { parts } else { Vec::new() },
+            });
+            for (a, b, line) in hops {
+                connections.push(Connection {
+                    from: index_of(a.stop, &mut stations),
+                    to: index_of(b.stop, &mut stations),
+                    departure: a.departure + offset,
+                    arrival: b.arrival + offset,
+                    trip: t,
+                    line,
+                });
+            }
+        }
+    }
+
+    let mut footpaths = Vec::new();
+    let mut min_change: HashMap<u32, Seconds> = HashMap::new();
+    for tr in &feed.transfers {
+        let a = index_of(tr.from_stop, &mut stations);
+        let b = index_of(tr.to_stop, &mut stations);
+        let Some(secs) = tr.min_seconds else { continue };
+        if a == b {
+            let e = min_change.entry(a).or_insert(secs);
+            *e = (*e).max(secs);
+        } else if tr.kind == 2 {
+            footpaths.push((a, b, secs));
+        }
+    }
+
+    let mut by_name: HashMap<String, u32> = HashMap::new();
+    for (i, s) in stations.iter().enumerate() {
+        by_name.entry(normalise_name(&s.name)).or_insert(i as u32);
+    }
+    for link in links {
+        let a = by_name.get(&normalise_name(&link.station_a));
+        let b = by_name.get(&normalise_name(&link.station_b));
+        match (a, b) {
+            (Some(&a), Some(&b)) => footpaths.push((a, b, link.seconds)),
+            _ => {
+                let mut missing = Vec::new();
+                if a.is_none() {
+                    missing.push(link.station_a.as_str());
+                }
+                if b.is_none() {
+                    missing.push(link.station_b.as_str());
+                }
+                warnings.push(format!(
+                    "Walking link {} to {} skipped: no station named {}",
+                    link.station_a,
+                    link.station_b,
+                    missing.join(" or ")
+                ));
+            }
+        }
+    }
+
+    let n = stations.len();
+    let changes = (0..n as u32).map(|i| *min_change.get(&i).unwrap_or(&DEFAULT_MIN_CHANGE)).collect();
+    let timetable = Timetable::new(stations, trips, lines, connections, &footpaths, Some(changes));
+    TimetableBuild { timetable, warnings }
+}

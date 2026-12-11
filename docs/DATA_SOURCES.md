@@ -81,8 +81,11 @@ wins changes through the day with the loop direction and how the trains line up.
 
 ## Things not yet confirmed
 
-- Whether the GTFS feed itself includes these walks in `transfers.txt`. The app adds them
-  from `app/src/main/assets/walking_links.txt` either way, so they always exist.
+- Checked against the 4 Dec 2026 feed: `transfers.txt` in the metro train zip has only
+  in-seat links (`transfer_type` 4, Metro Tunnel trains carrying on as another line at
+  Town Hall), no walks. The walks come from `app/src/main/assets/walking_links.txt`.
+- The metro zip also has "Replacement Bus" routes (route type 400 like the trains);
+  the planner names them after their line, for example "Upfield replacement bus".
 - Exact GTFS station names (the app matches loosely, for example "Flinders Street"
   matches "Flinders Street Railway Station"). The desktop check in the README prints a
   warning if a walking link's station isn't found.

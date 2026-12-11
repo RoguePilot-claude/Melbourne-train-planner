@@ -1,0 +1,279 @@
+// Melbourne train planner, Rust + Slint. One scrolling page, like the Kotlin app:
+// timetable status, From/To with type-ahead, leave time, where to change, comparison.
+
+import { Button, LineEdit, ScrollView, ProgressIndicator, Palette } from "std-widgets.slint";
+
+export struct LegRow {
+    kind: string, // "ride" or "walk"
+    title: string,
+    detail: string,
+    note: string,
+}
+
+export struct OptionRow {
+    label: string,
+    arrive: string,
+    minutes: string,
+    changes: string,
+    wait: string,
+    walk: string,
+    same-as-fastest: bool,
+    fastest: bool,
+    has-journey: bool,
+    legs: [LegRow],
+}
+
+export struct Suggestion {
+    label: string,
+    // 0 = not pinned, else its place in the pinned order.
+    pinned: int,
+}
+
+component Card inherits Rectangle {
+    background: Palette.alternate-background;
+    border-radius: 12px;
+}
+
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <int> number;
+    callback clicked();
+    min-height: 40px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: number > 0 ? Palette.accent-background : Palette.border;
+    background: number > 0 ? Palette.accent-background.with-alpha(0.18) : transparent;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        Text {
+            text: (number > 0 ? "\{number}. " : "") + root.text;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            color: Palette.foreground;
+        }
+    }
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component StationField inherits VerticalLayout {
+    in property <string> label;
+    in-out property <string> text;
+    in property <[string]> matches;
+    callback edited(string);
+    callback picked(string);
+    spacing: 4px;
+    Text { text: label; font-size: 13px; color: Palette.foreground.with-alpha(0.7); }
+    field := LineEdit {
+        text <=> root.text;
+        placeholder-text: "Type a station";
+        edited(t) => { root.edited(t); }
+    }
+    for m in matches: Rectangle {
+        height: 44px;
+        border-radius: 6px;
+        background: ta.pressed ? Palette.accent-background.with-alpha(0.2) : Palette.alternate-background;
+        Text {
+            x: 12px;
+            text: m;
+            vertical-alignment: center;
+            height: parent.height;
+            color: Palette.foreground;
+        }
+        ta := TouchArea {
+            clicked => { root.picked(m); }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "Melbourne train planner";
+    preferred-width: 420px;
+    preferred-height: 860px;
+
+    in property <length> top-inset: 0px;
+    in property <string> feed-summary: "No timetable loaded yet";
+    in property <string> busy;
+    in property <float> progress: -1;
+    in property <string> error;
+    in property <[string]> warnings;
+    in property <bool> ready;
+
+    in-out property <string> from-text;
+    in-out property <string> to-text;
+    in property <[string]> from-matches;
+    in property <[string]> to-matches;
+    in-out property <string> time-text;
+    in-out property <int> day-offset;
+    in property <string> date-label;
+
+    in property <[Suggestion]> suggestions;
+    in property <string> pinned-label;
+    in property <[OptionRow]> results;
+    in property <string> result-note;
+
+    callback download();
+    callback import-local();
+    callback from-edited(string);
+    callback to-edited(string);
+    callback from-picked(string);
+    callback to-picked(string);
+    callback swap();
+    callback now();
+    callback set-day(int);
+    callback time-edited(string);
+    callback toggle(int);
+    callback clear-pins();
+    callback plan();
+
+    ScrollView {
+        y: root.top-inset;
+        height: root.height - root.top-inset;
+        VerticalLayout {
+            padding: 16px;
+            spacing: 14px;
+            alignment: start;
+
+            Text { text: "Melbourne train planner"; font-size: 24px; font-weight: 600; color: Palette.foreground; }
+            Text { text: root.feed-summary; font-size: 13px; wrap: word-wrap; color: Palette.foreground.with-alpha(0.75); }
+            HorizontalLayout {
+                spacing: 8px;
+                Button { text: "Download timetable"; enabled: root.busy == ""; clicked => { root.download(); } }
+                Button { text: "Import zip"; enabled: root.busy == ""; clicked => { root.import-local(); } }
+            }
+            if root.busy != "": VerticalLayout {
+                spacing: 4px;
+                Text { text: root.busy; font-size: 13px; wrap: word-wrap; color: Palette.foreground; }
+                ProgressIndicator { progress: root.progress; indeterminate: root.progress < 0; height: 6px; }
+            }
+            if root.error != "": Text { text: root.error; color: #c62828; wrap: word-wrap; }
+            for w in root.warnings: Text { text: w; font-size: 12px; wrap: word-wrap; color: Palette.foreground.with-alpha(0.7); }
+
+            StationField {
+                label: "From";
+                text <=> root.from-text;
+                matches: root.from-matches;
+                edited(t) => { root.from-edited(t); }
+                picked(s) => { root.from-picked(s); }
+            }
+            HorizontalLayout {
+                alignment: start;
+                Button { text: "⇅ Swap"; clicked => { root.swap(); } }
+            }
+            StationField {
+                label: "To";
+                text <=> root.to-text;
+                matches: root.to-matches;
+                edited(t) => { root.to-edited(t); }
+                picked(s) => { root.to-picked(s); }
+            }
+
+            VerticalLayout {
+                spacing: 4px;
+                Text { text: "Leave after (HH:MM)"; font-size: 13px; color: Palette.foreground.with-alpha(0.7); }
+                HorizontalLayout {
+                    spacing: 8px;
+                    LineEdit {
+                        text <=> root.time-text;
+                        horizontal-stretch: 1;
+                        edited(t) => { root.time-edited(t); }
+                    }
+                    Button { text: "Now"; clicked => { root.now(); } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Button { text: "Today"; checkable: true; checked: root.day-offset == 0; clicked => { root.set-day(0); } }
+                    Button { text: "Tomorrow"; checkable: true; checked: root.day-offset == 1; clicked => { root.set-day(1); } }
+                    Text { text: root.date-label; vertical-alignment: center; font-size: 13px; color: Palette.foreground.with-alpha(0.7); }
+                }
+            }
+
+            if root.suggestions.length > 0: VerticalLayout {
+                spacing: 6px;
+                Text { text: "Where to change"; font-size: 16px; font-weight: 600; color: Palette.foreground; }
+                Text {
+                    text: root.pinned-label != "" ? "Your route: " + root.pinned-label
+                        : "Nothing pinned: Plan compares every option below. Tap options to pin them in order.";
+                    wrap: word-wrap;
+                    font-size: 13px;
+                    color: Palette.foreground.with-alpha(0.75);
+                }
+                for s[i] in root.suggestions: Chip {
+                    text: s.label;
+                    number: s.pinned;
+                    clicked => { root.toggle(i); }
+                }
+                if root.pinned-label != "": HorizontalLayout {
+                    alignment: start;
+                    Button { text: "Clear pinned changes"; clicked => { root.clear-pins(); } }
+                }
+            }
+
+            Button {
+                text: "Plan";
+                primary: true;
+                enabled: root.ready && root.busy == "";
+                clicked => { root.plan(); }
+            }
+            if root.result-note != "": Text { text: root.result-note; wrap: word-wrap; font-size: 13px; color: Palette.foreground.with-alpha(0.75); }
+
+            // Side-by-side comparison.
+            if root.results.length > 0: Card {
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text { text: "Option"; horizontal-stretch: 1; font-weight: 600; font-size: 12px; color: Palette.foreground; }
+                        Text { text: "Arrive"; width: 50px; font-weight: 600; font-size: 12px; color: Palette.foreground; }
+                        Text { text: "Min"; width: 32px; font-weight: 600; font-size: 12px; color: Palette.foreground; }
+                        Text { text: "Chg"; width: 30px; font-weight: 600; font-size: 12px; color: Palette.foreground; }
+                        Text { text: "Wait"; width: 34px; font-weight: 600; font-size: 12px; color: Palette.foreground; }
+                        Text { text: "Walk"; width: 34px; font-weight: 600; font-size: 12px; color: Palette.foreground; }
+                    }
+                    for r in root.results: HorizontalLayout {
+                        spacing: 6px;
+                        Text { text: r.label; horizontal-stretch: 1; wrap: word-wrap; font-size: 12px; font-weight: r.fastest ? 600 : 400; color: Palette.foreground; }
+                        Text { text: r.arrive; width: 50px; font-size: 12px; font-weight: r.fastest ? 600 : 400; color: Palette.foreground; }
+                        Text { text: r.minutes; width: 32px; font-size: 12px; color: Palette.foreground; }
+                        Text { text: r.changes; width: 30px; font-size: 12px; color: Palette.foreground; }
+                        Text { text: r.wait; width: 34px; font-size: 12px; color: Palette.foreground; }
+                        Text { text: r.walk; width: 34px; font-size: 12px; color: Palette.foreground; }
+                    }
+                }
+            }
+
+            for r in root.results: Card {
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 6px;
+                    Text {
+                        text: r.label + (r.same-as-fastest ? "  (same as fastest)" : "");
+                        font-size: 15px;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                        color: Palette.foreground;
+                    }
+                    if !r.has-journey: Text { text: "No trains fit this option after the chosen time."; wrap: word-wrap; color: Palette.foreground; }
+                    for l in r.legs: VerticalLayout {
+                        spacing: 1px;
+                        Text {
+                            text: l.title;
+                            wrap: word-wrap;
+                            font-weight: l.kind == "ride" ? 600 : 400;
+                            color: Palette.foreground;
+                        }
+                        Text { text: l.detail; wrap: word-wrap; font-size: 13px; color: Palette.foreground.with-alpha(0.8); }
+                        if l.note != "": Text { text: l.note; wrap: word-wrap; font-size: 13px; color: Palette.accent-background; }
+                    }
+                }
+            }
+            Rectangle { height: 40px; }
+        }
+    }
+}

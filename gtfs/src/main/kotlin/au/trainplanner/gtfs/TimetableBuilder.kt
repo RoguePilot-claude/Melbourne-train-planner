@@ -5,6 +5,7 @@ import au.trainplanner.routing.Footpath
 import au.trainplanner.routing.Station
 import au.trainplanner.routing.Timetable
 import au.trainplanner.routing.TripInfo
+import au.trainplanner.routing.TripPart
 import java.time.LocalDate
 
 data class TimetableBuild(
@@ -19,6 +20,8 @@ data class TimetableBuild(
  * - Platforms are grouped into their parent station, so "Flinders Street" is one place.
  * - Trips from the previous service day that run past midnight are included, shifted back
  *   by 24 hours, so a 00:30 train after a late night is still found.
+ * - Trips joined by in-seat transfers (transfer_type 4 with trip ids, as at Town Hall for
+ *   Metro Tunnel trains) become one router trip, so staying on board is not a change.
  * - Walks come from transfers.txt (transfer_type 2 between different stations) plus the
  *   [WalkingLink] list, matched by station name.
  */
@@ -53,21 +56,57 @@ object TimetableBuilder {
             stations.size - 1
         }
 
+        // In-seat transfers (transfer_type 4): the same train carries on as the next trip.
+        // Each chain is built as one router trip, so staying on board is never a "change".
+        val continuesAs = HashMap<String, String>()
+        val continuesFrom = HashSet<String>()
+        for (tr in gtfs.transfers) {
+            if (!tr.isInSeat) continue
+            continuesAs.putIfAbsent(tr.fromTrip!!, tr.toTrip!!)
+        }
+        val tripById = tripRows.associateBy { it.id }
+
         val trips = mutableListOf<TripInfo>()
         val connections = mutableListOf<Connection>()
-        for (trip in tripRows) {
-            val times = timesByTrip[trip.id]?.sortedBy { it.sequence } ?: continue
-            for (offset in buildList {
-                if (trip.serviceId in today) add(0)
-                if (trip.serviceId in yesterday) add(-DAY)
-            }) {
-                val hops = times.zipWithNext().filter { (a, b) -> a.departure + offset >= 0 && b.arrival >= a.departure }
-                if (hops.isEmpty()) continue
+        for (offset in listOf(0, -DAY)) {
+            val services = if (offset == 0) today else yesterday
+            fun active(id: String?): GtfsTrip? = id?.let { tripById[it] }?.takeIf { it.serviceId in services }
+            continuesFrom.clear()
+            for ((from, to) in continuesAs) if (active(from) != null && active(to) != null) continuesFrom.add(to)
+            for (head in tripRows) {
+                if (head.serviceId !in services || head.id in continuesFrom) continue
+                // Follow the chain head -> next -> ... while each part runs on this day.
+                val chain = mutableListOf(head)
+                while (chain.size < MAX_CHAIN) {
+                    val next = active(continuesAs[chain.last().id]) ?: break
+                    if (next in chain) break
+                    chain.add(next)
+                }
+                val hops = mutableListOf<Pair<Pair<GtfsStopTime, GtfsStopTime>, String>>()
+                val parts = mutableListOf<TripPart>()
+                var prevLast: GtfsStopTime? = null
+                for (part in chain) {
+                    val times = timesByTrip[part.id]?.sortedBy { it.sequence } ?: continue
+                    val line = lineName(routesById[part.routeId], part.routeId)
+                    val first = times.first()
+                    parts.add(TripPart(first.departure + offset, part.headsign))
+                    // Joining hop when one part ends at a different station from where the next begins.
+                    if (prevLast != null && stationIdOf(prevLast.stopId) != stationIdOf(first.stopId)) {
+                        hops.add((prevLast to first) to line)
+                    }
+                    for (pair in times.zipWithNext()) hops.add(pair to line)
+                    prevLast = times.last()
+                }
+                val valid = hops.filter { (h, _) -> h.first.departure + offset >= 0 && h.second.arrival >= h.first.departure }
+                if (valid.isEmpty()) continue
                 val t = trips.size
-                val route = routesById[trip.routeId]
-                val line = route?.let { it.shortName.ifBlank { it.longName } }.orEmpty().ifBlank { trip.routeId }
-                trips.add(TripInfo(t, if (offset == 0) trip.id else "${trip.id}@prev", line, trip.headsign))
-                for ((a, b) in hops) {
+                val headLine = lineName(routesById[head.routeId], head.routeId)
+                val id = chain.joinToString("+") { it.id }
+                trips.add(
+                    TripInfo(t, if (offset == 0) id else "$id@prev", headLine, head.headsign, parts.takeIf { it.size > 1 }.orEmpty()),
+                )
+                for ((h, line) in valid) {
+                    val (a, b) = h
                     connections.add(
                         Connection(
                             from = indexOf(stationIdOf(a.stopId)),
@@ -75,6 +114,7 @@ object TimetableBuilder {
                             departure = a.departure + offset,
                             arrival = b.arrival + offset,
                             trip = t,
+                            line = line.takeIf { it != headLine },
                         ),
                     )
                 }
@@ -107,6 +147,24 @@ object TimetableBuilder {
         val changeTimes = IntArray(stations.size) { minChange[it] ?: defaultMinChangeSeconds }
         val tt = Timetable(stations, trips, connections, footpaths, changeTimes)
         return TimetableBuild(tt, warnings)
+    }
+
+    private const val MAX_CHAIN = 8
+
+    /**
+     * The name shown for a route: "Upfield". Rail replacement buses in the Victorian feed are
+     * all called "Replacement Bus", so they become "Upfield replacement bus".
+     */
+    fun lineName(route: GtfsRoute?, fallback: String): String {
+        if (route == null) return fallback
+        val short = route.shortName.trim()
+        val long = route.longName.trim().removeSuffix(" Line").trim()
+        return when {
+            short.equals("Replacement Bus", ignoreCase = true) && long.isNotEmpty() -> "$long replacement bus"
+            short.isNotEmpty() -> short
+            long.isNotEmpty() -> long
+            else -> fallback
+        }
     }
 
     /** "Flinders Street Railway Station (Melbourne City)" becomes "Flinders Street". */

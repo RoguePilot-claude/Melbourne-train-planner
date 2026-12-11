@@ -67,7 +67,7 @@ class TimetableRepository(
         dao.allRoutes().forEach { gtfs.route(GtfsRoute(it.id, it.shortName, it.longName, it.type)) }
         calendars.forEach(gtfs::calendar)
         dates.forEach(gtfs::calendarDate)
-        dao.allTransfers().forEach { gtfs.transfer(GtfsTransfer(it.fromStop, it.toStop, it.type, it.minSeconds)) }
+        dao.allTransfers().forEach { gtfs.transfer(GtfsTransfer(it.fromStop, it.toStop, it.type, it.minSeconds, it.fromTrip, it.toTrip)) }
 
         val trips = services.toList().chunked(500).flatMap { dao.tripsForServices(it) }
         trips.forEach { gtfs.trip(GtfsTrip(it.id, it.routeId, it.serviceId, it.headsign, it.directionId)) }

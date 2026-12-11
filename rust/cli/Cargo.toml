@@ -1,0 +1,11 @@
+[package]
+name = "trainplanner-cli"
+edition.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "trainplanner"
+path = "src/main.rs"
+
+[dependencies]
+trainplanner-core = { path = "../core" }

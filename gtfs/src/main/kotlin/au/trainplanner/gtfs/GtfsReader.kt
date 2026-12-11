@@ -88,7 +88,12 @@ class GtfsReader(
                 sink.calendarDate(GtfsCalendarDate(r["service_id"], parseDate(r["date"]), r["exception_type"] == "1"))
             }
             "transfers.txt" -> table.forEachRow { r ->
-                sink.transfer(GtfsTransfer(r["from_stop_id"], r["to_stop_id"], r.int("transfer_type") ?: 0, r.int("min_transfer_time")))
+                sink.transfer(
+                    GtfsTransfer(
+                        r["from_stop_id"], r["to_stop_id"], r.int("transfer_type") ?: 0, r.int("min_transfer_time"),
+                        fromTrip = r.opt("from_trip_id"), toTrip = r.opt("to_trip_id"),
+                    ),
+                )
             }
             else -> Unit // agency.txt, shapes.txt and others are not needed for routing.
         }

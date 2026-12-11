@@ -54,9 +54,11 @@ fun Journey.describe(tt: Timetable): String = buildString {
     for (leg in legs) {
         when (leg) {
             is Leg.Ride -> {
-                val trip = tt.trips[leg.trip]
-                append("${leg.start.toClock()} ${trip.lineName} train ${tt.station(leg.from).name} -> ")
-                append("${tt.station(leg.to).name} ${leg.end.toClock()} (${leg.stops} stops)\n")
+                val segs = tt.rideSegments(leg)
+                append("${leg.start.toClock()} ${vehicleName(segs.first().first)} ${tt.station(leg.from).name} -> ")
+                append("${tt.station(leg.to).name} ${leg.end.toClock()} (${leg.stops} stops")
+                for ((line, at) in segs.drop(1)) append(", becomes $line at ${tt.station(at).name}")
+                append(")\n")
             }
             is Leg.Walk -> append(
                 "${leg.start.toClock()} walk ${tt.station(leg.from).name} -> ${tt.station(leg.to).name} " +
@@ -67,3 +69,7 @@ fun Journey.describe(tt: Timetable): String = buildString {
     append("Arrive ${arrival.toClock()}, ${durationSeconds / 60} min, $changes change(s), ")
     append("${waitSeconds / 60} min waiting, ${walkSeconds / 60} min walking")
 }
+
+/** "Upfield" becomes "Upfield train"; a replacement bus keeps its own name. */
+fun vehicleName(line: String): String =
+    if (line.contains("bus", ignoreCase = true)) line else "$line train"

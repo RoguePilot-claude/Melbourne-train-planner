@@ -48,7 +48,25 @@ data class GtfsCalendar(
 
 data class GtfsCalendarDate(val serviceId: String, val date: LocalDate, val added: Boolean)
 
-data class GtfsTransfer(val fromStop: String, val toStop: String, val type: Int, val minSeconds: Int?)
+/**
+ * A transfers.txt row. [fromTrip] and [toTrip] are set on trip-to-trip rows; with
+ * transfer_type 4 they mean "stay in your seat": the same train carries on as another trip,
+ * as Metro Tunnel trains do at Town Hall (a Cranbourne trip becomes a Sunbury trip).
+ */
+data class GtfsTransfer(
+    val fromStop: String,
+    val toStop: String,
+    val type: Int,
+    val minSeconds: Int?,
+    val fromTrip: String? = null,
+    val toTrip: String? = null,
+) {
+    val isInSeat: Boolean get() = type == IN_SEAT && fromTrip != null && toTrip != null
+
+    companion object {
+        const val IN_SEAT = 4
+    }
+}
 
 /**
  * Receives GTFS rows as they are read. The app's Room importer implements this so the

@@ -1,0 +1,383 @@
+//! Reading GTFS into a compact [Feed], and saving it as a small cache file.
+//!
+//! Accepts the full Transport Victoria "GTFS Schedule" zip, where each mode sits in a
+//! numbered folder holding its own zip (folder "2" is metropolitan train), or a plain GTFS
+//! zip with stops.txt and friends at the top level.
+
+use crate::date::Date;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{self, BufReader, BufWriter, Cursor, Read, Seek};
+use std::path::Path;
+use zip::ZipArchive;
+
+pub const METRO_TRAIN_FOLDER: &str = "2";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Stop {
+    pub id: String,
+    pub name: String,
+    /// Index of the parent station in [Feed::stops], if any.
+    pub parent: Option<u32>,
+    pub location_type: u8,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Route {
+    pub id: String,
+    pub short_name: String,
+    pub long_name: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Trip {
+    pub id: String,
+    pub route: u32,
+    pub service: u32,
+    pub headsign: String,
+}
+
+/// One timed stop of a trip; a trip's stop times are kept in stop_sequence order.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct StopTime {
+    pub stop: u32,
+    pub arrival: i32,
+    pub departure: i32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Calendar {
+    pub service: u32,
+    /// Bit 0 = Monday ... bit 6 = Sunday.
+    pub days: u8,
+    pub start: Date,
+    pub end: Date,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CalendarDate {
+    pub service: u32,
+    pub date: Date,
+    pub added: bool,
+}
+
+/// transfers.txt. Type 4 with trip ids means "stay in your seat": the same train carries on
+/// as another trip, as Metro Tunnel trains do at Town Hall.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Transfer {
+    pub from_stop: u32,
+    pub to_stop: u32,
+    pub kind: u8,
+    pub min_seconds: Option<i32>,
+    pub from_trip: Option<u32>,
+    pub to_trip: Option<u32>,
+}
+
+impl Transfer {
+    pub const IN_SEAT: u8 = 4;
+    pub fn is_in_seat(&self) -> bool {
+        self.kind == Self::IN_SEAT && self.from_trip.is_some() && self.to_trip.is_some()
+    }
+}
+
+/// The parts of a GTFS feed the planner needs, with ids turned into indexes.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Feed {
+    pub stops: Vec<Stop>,
+    pub routes: Vec<Route>,
+    pub trips: Vec<Trip>,
+    /// Stop times per trip, same index as [Feed::trips].
+    pub stop_times: Vec<Vec<StopTime>>,
+    pub services: Vec<String>,
+    pub calendars: Vec<Calendar>,
+    pub calendar_dates: Vec<CalendarDate>,
+    pub transfers: Vec<Transfer>,
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Io(io::Error),
+    Zip(zip::result::ZipError),
+    Csv(csv::Error),
+    Cache(bincode::Error),
+    Missing(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Io(e) => write!(f, "{e}"),
+            Error::Zip(e) => write!(f, "zip: {e}"),
+            Error::Csv(e) => write!(f, "csv: {e}"),
+            Error::Cache(e) => write!(f, "cache: {e}"),
+            Error::Missing(s) => write!(f, "{s}"),
+        }
+    }
+}
+impl std::error::Error for Error {}
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Self {
+        Error::Io(e)
+    }
+}
+impl From<zip::result::ZipError> for Error {
+    fn from(e: zip::result::ZipError) -> Self {
+        Error::Zip(e)
+    }
+}
+impl From<csv::Error> for Error {
+    fn from(e: csv::Error) -> Self {
+        Error::Csv(e)
+    }
+}
+impl From<bincode::Error> for Error {
+    fn from(e: bincode::Error) -> Self {
+        Error::Cache(e)
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Parses GTFS "HH:MM:SS" (hours may pass 24) into seconds after midnight.
+pub fn parse_gtfs_time(s: &str) -> Option<i32> {
+    let mut it = s.trim().split(':');
+    let h: i32 = it.next()?.parse().ok()?;
+    let m: i32 = it.next()?.parse().ok()?;
+    let sec: i32 = it.next()?.parse().ok()?;
+    if it.next().is_some() {
+        return None;
+    }
+    Some(h * 3600 + m * 60 + sec)
+}
+
+impl Feed {
+    /// Reads a zip file from disk: the full Victorian download or a plain GTFS zip.
+    pub fn read_zip_file(path: &Path) -> Result<Feed> {
+        Self::read_zip(BufReader::new(File::open(path)?))
+    }
+
+    pub fn read_zip<R: Read + Seek>(reader: R) -> Result<Feed> {
+        let mut outer = ZipArchive::new(reader)?;
+        if outer.index_for_name("stops.txt").is_some() {
+            return Self::read_archive(&mut outer);
+        }
+        // Victorian layout: "<folder>/google_transit.zip" for each mode.
+        let inner_name = outer
+            .file_names()
+            .find(|n| {
+                let n = n.replace('\\', "/");
+                let dir = n.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+                n.to_ascii_lowercase().ends_with(".zip") && dir.rsplit('/').next() == Some(METRO_TRAIN_FOLDER)
+            })
+            .map(str::to_string)
+            .ok_or_else(|| Error::Missing("No stops.txt and no metro train folder (2/) in this zip".into()))?;
+        let mut bytes = Vec::new();
+        outer.by_name(&inner_name)?.read_to_end(&mut bytes)?;
+        let mut inner = ZipArchive::new(Cursor::new(bytes))?;
+        Self::read_archive(&mut inner)
+    }
+
+    /// Copies only the metro train zip out of the full Victorian download, so a phone can
+    /// keep 26 MB instead of 263 MB. Returns false if `src` is already a plain GTFS zip.
+    pub fn extract_metro_zip(src: &Path, dest: &Path) -> Result<bool> {
+        let mut outer = ZipArchive::new(BufReader::new(File::open(src)?))?;
+        if outer.index_for_name("stops.txt").is_some() {
+            return Ok(false);
+        }
+        let name = outer
+            .file_names()
+            .find(|n| n.replace('\\', "/").trim_start_matches("./") == format!("{METRO_TRAIN_FOLDER}/google_transit.zip"))
+            .map(str::to_string)
+            .ok_or_else(|| Error::Missing("No 2/google_transit.zip in this download".into()))?;
+        let mut out = BufWriter::new(File::create(dest)?);
+        io::copy(&mut outer.by_name(&name)?, &mut out)?;
+        Ok(true)
+    }
+
+    fn read_archive<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<Feed> {
+        let mut feed = Feed::default();
+        let mut stop_ix: HashMap<String, u32> = HashMap::new();
+        let mut parents: Vec<Option<String>> = Vec::new();
+        read_csv(zip, "stops.txt", true, |h, r| {
+            let id = h.get(r, "stop_id").to_string();
+            stop_ix.insert(id.clone(), feed.stops.len() as u32);
+            parents.push(Some(h.get(r, "parent_station").to_string()).filter(|s| !s.is_empty()));
+            feed.stops.push(Stop {
+                id,
+                name: h.get(r, "stop_name").to_string(),
+                parent: None,
+                location_type: h.get(r, "location_type").parse().unwrap_or(0),
+            });
+        })?;
+        for (i, p) in parents.into_iter().enumerate() {
+            feed.stops[i].parent = p.and_then(|p| stop_ix.get(&p).copied());
+        }
+
+        let mut route_ix: HashMap<String, u32> = HashMap::new();
+        read_csv(zip, "routes.txt", true, |h, r| {
+            let id = h.get(r, "route_id").to_string();
+            route_ix.insert(id.clone(), feed.routes.len() as u32);
+            feed.routes.push(Route {
+                id,
+                short_name: h.get(r, "route_short_name").to_string(),
+                long_name: h.get(r, "route_long_name").to_string(),
+            });
+        })?;
+
+        let mut service_ix: HashMap<String, u32> = HashMap::new();
+        let mut services: Vec<String> = Vec::new();
+        let mut service = |id: &str| -> u32 {
+            if let Some(&i) = service_ix.get(id) {
+                return i;
+            }
+            services.push(id.to_string());
+            service_ix.insert(id.to_string(), services.len() as u32 - 1);
+            services.len() as u32 - 1
+        };
+
+        const DAYS: [&str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+        read_csv(zip, "calendar.txt", false, |h, r| {
+            let mut days = 0u8;
+            for (i, d) in DAYS.iter().enumerate() {
+                if h.get(r, d) == "1" {
+                    days |= 1 << i;
+                }
+            }
+            if let (Some(start), Some(end)) = (Date::parse_compact(h.get(r, "start_date")), Date::parse_compact(h.get(r, "end_date"))) {
+                feed.calendars.push(Calendar { service: service(h.get(r, "service_id")), days, start, end });
+            }
+        })?;
+        read_csv(zip, "calendar_dates.txt", false, |h, r| {
+            if let Some(date) = Date::parse_compact(h.get(r, "date")) {
+                feed.calendar_dates.push(CalendarDate {
+                    service: service(h.get(r, "service_id")),
+                    date,
+                    added: h.get(r, "exception_type") == "1",
+                });
+            }
+        })?;
+
+        let mut trip_ix: HashMap<String, u32> = HashMap::new();
+        read_csv(zip, "trips.txt", true, |h, r| {
+            let Some(&route) = route_ix.get(h.get(r, "route_id")) else { return };
+            let id = h.get(r, "trip_id").to_string();
+            trip_ix.insert(id.clone(), feed.trips.len() as u32);
+            feed.trips.push(Trip { id, route, service: service(h.get(r, "service_id")), headsign: h.get(r, "trip_headsign").to_string() });
+        })?;
+        feed.services = services;
+
+        let mut times: Vec<Vec<(u32, StopTime)>> = vec![Vec::new(); feed.trips.len()];
+        read_csv(zip, "stop_times.txt", true, |h, r| {
+            let (Some(&t), Some(&stop)) = (trip_ix.get(h.get(r, "trip_id")), stop_ix.get(h.get(r, "stop_id"))) else { return };
+            let arr = parse_gtfs_time(h.get(r, "arrival_time"));
+            let dep = parse_gtfs_time(h.get(r, "departure_time"));
+            // Rows with no times are untimed stops; skipped, as in the Kotlin reader.
+            let (Some(arrival), Some(departure)) = (arr.or(dep), dep.or(arr)) else { return };
+            let seq: u32 = h.get(r, "stop_sequence").parse().unwrap_or(0);
+            times[t as usize].push((seq, StopTime { stop, arrival, departure }));
+        })?;
+        feed.stop_times = times
+            .into_iter()
+            .map(|mut v| {
+                v.sort_by_key(|(s, _)| *s);
+                v.into_iter().map(|(_, st)| st).collect()
+            })
+            .collect();
+
+        read_csv(zip, "transfers.txt", false, |h, r| {
+            let (Some(&from_stop), Some(&to_stop)) = (stop_ix.get(h.get(r, "from_stop_id")), stop_ix.get(h.get(r, "to_stop_id"))) else { return };
+            feed.transfers.push(Transfer {
+                from_stop,
+                to_stop,
+                kind: h.get(r, "transfer_type").parse().unwrap_or(0),
+                min_seconds: h.get(r, "min_transfer_time").parse().ok(),
+                from_trip: trip_ix.get(h.get(r, "from_trip_id")).copied(),
+                to_trip: trip_ix.get(h.get(r, "to_trip_id")).copied(),
+            });
+        })?;
+        Ok(feed)
+    }
+
+    pub fn stop_time_count(&self) -> usize {
+        self.stop_times.iter().map(Vec::len).sum()
+    }
+
+    /// The first and last day any service runs, from calendar.txt.
+    pub fn date_range(&self) -> Option<(Date, Date)> {
+        let start = self.calendars.iter().map(|c| c.start).min()?;
+        let end = self.calendars.iter().map(|c| c.end).max()?;
+        Some((start, end))
+    }
+
+    /// Station (parent) of a stop, or the stop itself.
+    pub fn station_of(&self, stop: u32) -> u32 {
+        self.stops[stop as usize].parent.unwrap_or(stop)
+    }
+
+    pub fn save_cache(&self, path: &Path) -> Result<()> {
+        let tmp = path.with_extension("tmp");
+        {
+            let mut w = BufWriter::new(File::create(&tmp)?);
+            w.write_all_magic()?;
+            bincode::serialize_into(&mut w, self)?;
+        }
+        std::fs::rename(tmp, path)?;
+        Ok(())
+    }
+
+    pub fn load_cache(path: &Path) -> Result<Feed> {
+        let mut r = BufReader::new(File::open(path)?);
+        let mut magic = [0u8; 8];
+        r.read_exact(&mut magic)?;
+        if &magic != CACHE_MAGIC {
+            return Err(Error::Missing("Timetable cache is from another version; import again".into()));
+        }
+        Ok(bincode::deserialize_from(r)?)
+    }
+}
+
+const CACHE_MAGIC: &[u8; 8] = b"MTPFEED1";
+
+trait WriteMagic {
+    fn write_all_magic(&mut self) -> io::Result<()>;
+}
+impl<W: io::Write> WriteMagic for W {
+    fn write_all_magic(&mut self) -> io::Result<()> {
+        self.write_all(CACHE_MAGIC)
+    }
+}
+
+/// Column lookup by header name.
+struct Header(HashMap<String, usize>);
+
+impl Header {
+    fn get<'a>(&self, r: &'a csv::StringRecord, name: &str) -> &'a str {
+        self.0.get(name).and_then(|&i| r.get(i)).map(str::trim).unwrap_or("")
+    }
+}
+
+fn read_csv<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    name: &str,
+    required: bool,
+    mut row: impl FnMut(&Header, &csv::StringRecord),
+) -> Result<()> {
+    let Some(index) = zip.index_for_name(name) else {
+        return if required { Err(Error::Missing(format!("{name} missing from the GTFS zip"))) } else { Ok(()) };
+    };
+    let file = zip.by_index(index)?;
+    let mut rdr = csv::ReaderBuilder::new().flexible(true).from_reader(BufReader::with_capacity(1 << 16, file));
+    let header = Header(
+        rdr.headers()?
+            .iter()
+            .enumerate()
+            .map(|(i, h)| (h.trim_start_matches('\u{feff}').trim().to_string(), i))
+            .collect(),
+    );
+    let mut rec = csv::StringRecord::new();
+    while rdr.read_record(&mut rec)? {
+        row(&header, &rec);
+    }
+    Ok(())
+}
