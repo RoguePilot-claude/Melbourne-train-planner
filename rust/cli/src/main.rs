@@ -2,13 +2,14 @@
 //!
 //!   trainplanner <gtfs.zip|feed.cache> <from> <to> [HH:MM] [YYYY-MM-DD]
 //!       [--via 'Caulfield:Frankston;Town Hall>Flinders Street'] [--links walking_links.txt]
-//!       [--save-cache feed.cache]
+//!       [--save-cache feed.cache] [--map journey.geojson]
 //!
 //! Same arguments and output layout as the Kotlin `:gtfs:run` check, so the two can be diffed.
 
 use std::path::Path;
 use std::process::exit;
 use std::time::Instant;
+use trainplanner_core::map::{journey_map, LatLon, TrackShapes};
 use trainplanner_core::planner::label_all;
 use trainplanner_core::{clock, links, parse_clock, timetable, Date, Feed, Interchange, Planner, RouteOption};
 
@@ -26,8 +27,9 @@ fn main() {
     let via = option("--via");
     let links_file = option("--links");
     let save_cache = option("--save-cache");
+    let map_file = option("--map");
     if args.len() < 3 {
-        eprintln!("Usage: <gtfs.zip|feed.cache> <from> <to> [HH:MM] [YYYY-MM-DD] [--via 'Station:Line;A>B'] [--links file] [--save-cache file]");
+        eprintln!("Usage: <gtfs.zip|feed.cache> <from> <to> [HH:MM] [YYYY-MM-DD] [--via 'Station:Line;A>B'] [--links file] [--save-cache file] [--map out.geojson]");
         exit(2);
     }
     let time = args.get(3).map(|t| parse_clock(t).unwrap_or_else(|| die(&format!("Bad time {t}")))).unwrap_or(8 * 3600);
@@ -123,6 +125,50 @@ fn main() {
         println!("Fastest arrives {}", clock(j.arrival()));
     }
     eprintln!("(planned {} options in {planned_ms} ms)", rows.len());
+
+    if let Some(path) = map_file {
+        // How much of the network the map can draw along the real track, as the Kotlin tool reports.
+        let t2 = Instant::now();
+        let shapes = TrackShapes::new(&feed.shapes);
+        let mut hops: Vec<(u32, u32)> = tt.connections.iter().map(|c| (c.from, c.to)).collect();
+        hops.sort_unstable();
+        hops.dedup();
+        let metres = |p: LatLon, q: LatLon| ((q.lat - p.lat) * 110_540.0).hypot((q.lon - p.lon) * 88_000.0);
+        let mut straight = 0;
+        let mut detours: Vec<(f64, String)> = Vec::new();
+        for &(a, b) in &hops {
+            let (sa, sb) = (tt.station(a), tt.station(b));
+            let (pa, pb) = (LatLon::new(sa.lat, sa.lon), LatLon::new(sb.lat, sb.lon));
+            match shapes.between(pa, pb) {
+                None => {
+                    straight += 1;
+                    if straight <= 15 {
+                        println!("Straight line: {} -> {}", sa.name, sb.name);
+                    }
+                }
+                Some(track) => {
+                    let along: f64 = track.windows(2).map(|w| metres(w[0], w[1])).sum();
+                    let apart = metres(pa, pb);
+                    detours.push((along / apart.max(1.0), format!("{} -> {}: {along:.0} m of track, {apart:.0} m apart", sa.name, sb.name)));
+                }
+            }
+        }
+        detours.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+        for d in detours.iter().take(8) {
+            println!("Longest detour: {}", d.1);
+        }
+        println!(
+            "Map: {} track shapes; {} of {} hops follow the track ({} ms)",
+            shapes.len(),
+            hops.len() - straight,
+            hops.len(),
+            t2.elapsed().as_millis()
+        );
+        if let Some(j) = rows.first().and_then(|r| r.journey.as_ref()) {
+            std::fs::write(&path, journey_map(j, tt, Some(&shapes)).to_geojson()).unwrap_or_else(|e| die(&e.to_string()));
+            println!("Wrote the first option's map to {path}");
+        }
+    }
 }
 
 fn die(msg: &str) -> ! {

@@ -277,7 +277,7 @@ mod tests {
             (id("Town Hall"), id("Flinders Street"), 240),
             (id("Arden"), id("North Melbourne"), 480),
         ];
-        let stations = NAMES.iter().enumerate().map(|(i, s)| Station { gtfs_id: format!("s{i}"), name: s.to_string() }).collect();
+        let stations = NAMES.iter().enumerate().map(|(i, s)| Station::new(format!("s{i}"), *s)).collect();
         Timetable::new(stations, n.trips, n.lines, n.conns, &walks, None)
     }
 
@@ -294,7 +294,7 @@ mod tests {
         let mut n = Net { trips: vec![], conns: vec![], lines: vec![] };
         build(&mut n);
         let walks: Vec<_> = walks.iter().map(|&(a, b, s)| (id(a), id(b), s)).collect();
-        let stations = NAMES.iter().enumerate().map(|(i, s)| Station { gtfs_id: format!("s{i}"), name: s.to_string() }).collect();
+        let stations = NAMES.iter().enumerate().map(|(i, s)| Station::new(format!("s{i}"), *s)).collect();
         Timetable::new(stations, n.trips, n.lines, n.conns, &walks, None)
     }
 
@@ -416,7 +416,7 @@ mod tests {
     fn staying_on_a_train_that_changes_line_is_not_a_change() {
         // One train: Cranbourne line to Town Hall, then carries on as Sunbury.
         let names = ["Westall", "Town Hall", "Arden"];
-        let stations = names.iter().map(|s| Station { gtfs_id: s.to_string(), name: s.to_string() }).collect();
+        let stations = names.iter().map(|s| Station::new(*s, *s)).collect();
         let lines = vec!["Cranbourne".to_string(), "Sunbury".to_string()];
         let trips = vec![TripInfo { gtfs_id: "C+S".into(), line: 0, headsign: "Sunbury".into(), parts: vec![] }];
         let conns = vec![
@@ -433,7 +433,7 @@ mod tests {
 
     #[test]
     fn minimum_change_time_is_respected() {
-        let stations = ["A", "B", "C"].iter().map(|s| Station { gtfs_id: s.to_string(), name: s.to_string() }).collect();
+        let stations = ["A", "B", "C"].iter().map(|s| Station::new(*s, *s)).collect();
         let lines = vec!["L1".to_string(), "L2".to_string()];
         let trips = vec![
             TripInfo { gtfs_id: "t0".into(), line: 0, headsign: "B".into(), parts: vec![] },

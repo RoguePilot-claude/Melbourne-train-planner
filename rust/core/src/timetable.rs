@@ -14,6 +14,20 @@ const MAX_CHAIN: usize = 8;
 pub struct Station {
     pub gtfs_id: String,
     pub name: String,
+    /// Position for the map; NaN when the feed has none.
+    pub lat: f64,
+    pub lon: f64,
+}
+
+impl Station {
+    /// A station with no position (tests, or feeds without coordinates).
+    pub fn new(gtfs_id: impl Into<String>, name: impl Into<String>) -> Station {
+        Station { gtfs_id: gtfs_id.into(), name: name.into(), lat: f64::NAN, lon: f64::NAN }
+    }
+
+    pub fn has_position(&self) -> bool {
+        !self.lat.is_nan() && !self.lon.is_nan()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -169,6 +183,9 @@ pub struct Timetable {
     pub stations: Vec<Station>,
     pub trips: Vec<TripInfo>,
     pub lines: Vec<String>,
+    /// Map colour of each line (0xAARRGGBB), same index as [Timetable::lines]; None when
+    /// routes.txt gives none.
+    pub line_colors: Vec<Option<u32>>,
     /// Sorted by departure, then arrival.
     pub connections: Vec<Connection>,
     pub footpaths_from: Vec<Vec<Footpath>>,
@@ -221,7 +238,8 @@ impl Timetable {
             .map(|(i, s)| (normalise_name(&s.name), i as u32))
             .rev() // first station wins on a clash
             .collect();
-        Timetable { stations, trips, lines, connections, footpaths_from, trip_connections, min_change, by_name }
+        let line_colors = vec![None; lines.len()];
+        Timetable { stations, trips, lines, line_colors, connections, footpaths_from, trip_connections, min_change, by_name }
     }
 
     pub fn station(&self, i: u32) -> &Station {
@@ -398,26 +416,56 @@ pub fn build(feed: &Feed, date: Date, links: &[WalkingLink]) -> TimetableBuild {
     let today = active_services(feed, date);
     let yesterday = active_services(feed, date.add_days(-1));
 
+    // A station's position: its own, or the middle of its platforms if it has none.
+    let mut platform_spots: HashMap<u32, (f64, f64, u32)> = HashMap::new();
+    for s in &feed.stops {
+        if let Some(p) = s.parent {
+            if !s.lat.is_nan() && !s.lon.is_nan() {
+                let e = platform_spots.entry(p).or_insert((0.0, 0.0, 0));
+                e.0 += s.lat;
+                e.1 += s.lon;
+                e.2 += 1;
+            }
+        }
+    }
+    let position_of = |st: u32| -> (f64, f64) {
+        let own = &feed.stops[st as usize];
+        if !own.lat.is_nan() && !own.lon.is_nan() {
+            return (own.lat, own.lon);
+        }
+        match platform_spots.get(&st) {
+            Some(&(lat, lon, n)) if n > 0 => (lat / n as f64, lon / n as f64),
+            _ => (f64::NAN, f64::NAN),
+        }
+    };
+
     let mut station_index: HashMap<u32, u32> = HashMap::new();
     let mut stations: Vec<Station> = Vec::new();
     let mut index_of = |stop: u32, stations: &mut Vec<Station>| -> u32 {
         let st = feed.station_of(stop);
         *station_index.entry(st).or_insert_with(|| {
             let s = &feed.stops[st as usize];
-            stations.push(Station { gtfs_id: s.id.clone(), name: display_name(&s.name) });
+            let (lat, lon) = position_of(st);
+            stations.push(Station { gtfs_id: s.id.clone(), name: display_name(&s.name), lat, lon });
             stations.len() as u32 - 1
         })
     };
 
     let mut lines: Vec<String> = Vec::new();
     let mut line_ix: HashMap<String, u16> = HashMap::new();
+    let mut line_colors: Vec<Option<u32>> = Vec::new();
     let mut route_line: Vec<u16> = Vec::with_capacity(feed.routes.len());
     for r in &feed.routes {
         let name = route_line_name(&r.short_name, &r.long_name, &r.id);
         let id = *line_ix.entry(name.clone()).or_insert_with(|| {
             lines.push(name);
+            line_colors.push(None);
             lines.len() as u16 - 1
         });
+        // The first route of a line with a colour gives the line its colour.
+        if line_colors[id as usize].is_none() {
+            line_colors[id as usize] = r.color;
+        }
         route_line.push(id);
     }
 
@@ -534,6 +582,7 @@ pub fn build(feed: &Feed, date: Date, links: &[WalkingLink]) -> TimetableBuild {
 
     let n = stations.len();
     let changes = (0..n as u32).map(|i| *min_change.get(&i).unwrap_or(&DEFAULT_MIN_CHANGE)).collect();
-    let timetable = Timetable::new(stations, trips, lines, connections, &footpaths, Some(changes));
+    let mut timetable = Timetable::new(stations, trips, lines, connections, &footpaths, Some(changes));
+    timetable.line_colors = line_colors;
     TimetableBuild { timetable, warnings }
 }

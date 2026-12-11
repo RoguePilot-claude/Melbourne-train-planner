@@ -21,6 +21,9 @@ pub struct Stop {
     /// Index of the parent station in [Feed::stops], if any.
     pub parent: Option<u32>,
     pub location_type: u8,
+    /// Position for the map; NaN when the feed has none.
+    pub lat: f64,
+    pub lon: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -28,6 +31,8 @@ pub struct Route {
     pub id: String,
     pub short_name: String,
     pub long_name: String,
+    /// route_color as 0xAARRGGBB, if the feed gives one.
+    pub color: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -93,6 +98,9 @@ pub struct Feed {
     pub calendars: Vec<Calendar>,
     pub calendar_dates: Vec<CalendarDate>,
     pub transfers: Vec<Transfer>,
+    /// The railway track from shapes.txt, for the map: each shape simplified to 10 m, and
+    /// shapes that follow the same track as an earlier one left out. (lat, lon) pairs.
+    pub shapes: Vec<Vec<(f64, f64)>>,
 }
 
 #[derive(Debug)]
@@ -224,6 +232,8 @@ impl Feed {
                 name: h.get(r, "stop_name").to_string(),
                 parent: None,
                 location_type: h.get(r, "location_type").parse().unwrap_or(0),
+                lat: h.get(r, "stop_lat").parse().unwrap_or(f64::NAN),
+                lon: h.get(r, "stop_lon").parse().unwrap_or(f64::NAN),
             });
         })?;
         for (i, p) in parents.into_iter().enumerate() {
@@ -238,6 +248,7 @@ impl Feed {
                 id,
                 short_name: h.get(r, "route_short_name").to_string(),
                 long_name: h.get(r, "route_long_name").to_string(),
+                color: parse_gtfs_color(h.get(r, "route_color")),
             });
         })?;
 
@@ -312,6 +323,7 @@ impl Feed {
                 to_trip: trip_ix.get(h.get(r, "to_trip_id")).copied(),
             });
         })?;
+        feed.shapes = read_shapes(zip)?;
         Ok(feed)
     }
 
@@ -353,7 +365,8 @@ impl Feed {
     }
 }
 
-const CACHE_MAGIC: &[u8; 8] = b"MTPFEED1";
+// Version 2 added stop positions, line colours and the track shapes for the map.
+const CACHE_MAGIC: &[u8; 8] = b"MTPFEED2";
 
 trait WriteMagic {
     fn write_all_magic(&mut self) -> io::Result<()>;
@@ -362,6 +375,64 @@ impl<W: io::Write> WriteMagic for W {
     fn write_all_magic(&mut self) -> io::Result<()> {
         self.write_all(CACHE_MAGIC)
     }
+}
+
+/// Parses a GTFS colour such as "34ACE1" into 0xAARRGGBB, or None.
+pub fn parse_gtfs_color(hex: &str) -> Option<u32> {
+    let h = hex.trim().trim_start_matches('#');
+    if h.len() != 6 {
+        return None;
+    }
+    u32::from_str_radix(h, 16).ok().map(|c| 0xFF00_0000 | c)
+}
+
+/// Reads shapes.txt (the biggest file in the metro feed: about 1.3 million points in 2,000
+/// shapes, most of them the same tracks again) into simplified, de-duplicated tracks.
+/// Exact copies are skipped before simplifying, and shapes that simplify to the same track
+/// as an earlier one after it. Rows of one shape are expected together, as feeds write them;
+/// within a shape they are put in shape_pt_sequence order.
+fn read_shapes<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<Vec<Vec<(f64, f64)>>> {
+    use std::collections::hash_map::DefaultHasher;
+    use std::collections::HashSet;
+    use std::hash::{Hash, Hasher};
+
+    let mut out = Vec::new();
+    let mut seen_raw: HashSet<u64> = HashSet::new();
+    let mut seen_track: HashSet<u64> = HashSet::new();
+    let mut id = String::new();
+    let mut pts: Vec<(u32, f64, f64)> = Vec::new();
+    let mut flush = |pts: &mut Vec<(u32, f64, f64)>, out: &mut Vec<Vec<(f64, f64)>>| {
+        if pts.len() >= 2 {
+            pts.sort_by_key(|p| p.0);
+            let mut raw = DefaultHasher::new();
+            for p in pts.iter() {
+                p.1.to_bits().hash(&mut raw);
+                p.2.to_bits().hash(&mut raw);
+            }
+            if seen_raw.insert(raw.finish()) {
+                let line: Vec<(f64, f64)> = pts.iter().map(|p| (p.1, p.2)).collect();
+                let simple = crate::map::simplify(&line, crate::map::SIMPLIFY_METRES);
+                let mut sig = DefaultHasher::new();
+                crate::map::track_signature(&simple).hash(&mut sig);
+                if seen_track.insert(sig.finish()) {
+                    out.push(simple);
+                }
+            }
+        }
+        pts.clear();
+    };
+    read_csv(zip, "shapes.txt", false, |h, r| {
+        let (Ok(lat), Ok(lon)) = (h.get(r, "shape_pt_lat").parse::<f64>(), h.get(r, "shape_pt_lon").parse::<f64>()) else { return };
+        let shape = h.get(r, "shape_id");
+        if shape != id {
+            flush(&mut pts, &mut out);
+            id.clear();
+            id.push_str(shape);
+        }
+        pts.push((h.get(r, "shape_pt_sequence").parse().unwrap_or(pts.len() as u32), lat, lon));
+    })?;
+    flush(&mut pts, &mut out);
+    Ok(out)
 }
 
 /// Column lookup by header name.
@@ -422,5 +493,40 @@ mod tests {
         assert_eq!(out, inner);
         // A plain feed has no metro folder to copy out.
         assert!(!Feed::extract_metro_zip_from_stream(Cursor::new(&inner), &mut Vec::new()).unwrap());
+    }
+
+    #[test]
+    fn positions_colours_and_track_are_read_for_the_map() {
+        let files: &[(&str, &[u8])] = &[
+            ("stops.txt", b"stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station\nW,Westall,-37.938,145.139,1,\nW1,Westall Platform 1,-37.938,145.139,0,W\nX,Nowhere,,,1,\n"),
+            ("routes.txt", b"route_id,route_short_name,route_long_name,route_color\nCBE,Cranbourne,Cranbourne Line,279FD5\nUFD,Upfield,Upfield Line,\n"),
+            ("trips.txt", b"route_id,service_id,trip_id\n"),
+            ("stop_times.txt", b"trip_id,stop_id,arrival_time,departure_time,stop_sequence\n"),
+            // Shape b is a copy of a; shape c is a's track with a point on the straight bit (simplifies to the same).
+            ("shapes.txt", b"shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n\
+a,-37.80,144.90,1\na,-37.80,144.92,2\na,-37.82,144.92,3\n\
+b,-37.80,144.90,1\nb,-37.80,144.92,2\nb,-37.82,144.92,3\n\
+c,-37.80,144.90,1\nc,-37.80,144.91,2\nc,-37.80,144.92,3\nc,-37.82,144.92,4\n\
+d,-37.90,145.00,2\nd,-37.90,145.10,1\n"),
+        ];
+        let feed = Feed::read_zip(Cursor::new(zip_of(files))).unwrap();
+        assert_eq!((feed.stops[0].lat, feed.stops[0].lon), (-37.938, 145.139));
+        assert!(feed.stops[2].lat.is_nan(), "no position given");
+        assert_eq!(feed.routes[0].color, Some(0xFF27_9FD5));
+        assert_eq!(feed.routes[1].color, None);
+        assert_eq!(feed.shapes.len(), 2, "copies left out: {:?}", feed.shapes);
+        assert_eq!(feed.shapes[0], vec![(-37.80, 144.90), (-37.80, 144.92), (-37.82, 144.92)]);
+        // Points come in shape_pt_sequence order.
+        assert_eq!(feed.shapes[1], vec![(-37.90, 145.10), (-37.90, 145.00)]);
+
+        // The cache keeps them.
+        let dir = std::env::temp_dir().join(format!("mtp-cache-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("feed.cache");
+        feed.save_cache(&path).unwrap();
+        let back = Feed::load_cache(&path).unwrap();
+        assert_eq!(back.shapes, feed.shapes);
+        assert_eq!(back.routes[0].color, Some(0xFF27_9FD5));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

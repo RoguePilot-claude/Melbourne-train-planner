@@ -3,6 +3,7 @@
 //! onto Slint; tests drive them directly.
 
 use crate::links::WalkingLink;
+use crate::map::{journey_map, JourneyMap, TrackShapes};
 use crate::planner::{label_all, Interchange, Planner};
 use crate::timetable::{self, vehicle_name, Leg, Timetable};
 use crate::{clock, links, Date, Feed, Seconds};
@@ -36,10 +37,13 @@ pub struct OptionView {
     pub fastest: bool,
     pub has_journey: bool,
     pub legs: Vec<LegView>,
+    /// What to draw on the map for this option, if it has a journey.
+    pub map: Option<JourneyMap>,
 }
 
 pub struct Session {
     feed: Option<Arc<Feed>>,
+    shapes: Option<Arc<TrackShapes>>,
     links: Vec<WalkingLink>,
     built: Option<(Date, Timetable, Vec<String>)>,
     pub pins: Vec<PinSpec>,
@@ -47,14 +51,20 @@ pub struct Session {
 
 impl Default for Session {
     fn default() -> Self {
-        Session { feed: None, links: links::defaults(), built: None, pins: Vec::new() }
+        Session { feed: None, shapes: None, links: links::defaults(), built: None, pins: Vec::new() }
     }
 }
 
 impl Session {
     pub fn set_feed(&mut self, feed: Arc<Feed>) {
+        self.shapes = Some(Arc::new(TrackShapes::new(&feed.shapes)));
         self.feed = Some(feed);
         self.built = None;
+    }
+
+    /// The railway track of the whole network, for the map (empty if the feed had no shapes).
+    pub fn track(&self) -> Option<Arc<TrackShapes>> {
+        self.shapes.clone()
     }
 
     pub fn has_feed(&self) -> bool {
@@ -157,6 +167,7 @@ impl Session {
     /// suggestion; with pins, shows the fastest and the pinned route.
     pub fn plan(&mut self, date: Date, from: &str, to: &str, time: Seconds) -> Result<Vec<OptionView>, String> {
         let pins = self.pins.clone();
+        let shapes = self.shapes.clone();
         let tt = self.tt(date).ok_or("Load a timetable first")?;
         let a = tt.station_by_name(from).ok_or_else(|| format!("No station called \"{from}\""))?;
         let b = tt.station_by_name(to).ok_or_else(|| format!("No station called \"{to}\""))?;
@@ -194,6 +205,7 @@ impl Session {
                     v.wait = (j.wait_seconds() / 60).to_string();
                     v.walk = (j.walk_seconds() / 60).to_string();
                     v.legs = j.legs.iter().map(|l| leg_view(tt, l)).collect();
+                    v.map = Some(journey_map(j, tt, shapes.as_deref()));
                 } else {
                     v.arrive = "-".into();
                 }
@@ -274,15 +286,15 @@ mod tests {
 
     /// A tiny feed with a Metro Tunnel style in-seat transfer at Town Hall.
     fn feed() -> Feed {
-        let stop = |id: &str, name: &str| Stop { id: id.into(), name: format!("{name} Railway Station"), parent: None, location_type: 1 };
+        let stop = |id: &str, name: &str| Stop { id: id.into(), name: format!("{name} Railway Station"), parent: None, location_type: 1, lat: f64::NAN, lon: f64::NAN };
         let st = |stop: u32, t: i32| StopTime { stop, arrival: t, departure: t };
         let hm = |h: i32, m: i32| h * 3600 + m * 60;
         Feed {
             stops: vec![stop("W", "Westall"), stop("T", "Town Hall"), stop("A", "Arden"), stop("N", "North Melbourne"), stop("U", "Upfield")],
             routes: vec![
-                Route { id: "CBE".into(), short_name: "Cranbourne".into(), long_name: "Cranbourne Line".into() },
-                Route { id: "SUY".into(), short_name: "Sunbury".into(), long_name: "Sunbury Line".into() },
-                Route { id: "UFD".into(), short_name: "Upfield".into(), long_name: "Upfield Line".into() },
+                Route { id: "CBE".into(), short_name: "Cranbourne".into(), long_name: "Cranbourne Line".into(), color: None },
+                Route { id: "SUY".into(), short_name: "Sunbury".into(), long_name: "Sunbury Line".into(), color: None },
+                Route { id: "UFD".into(), short_name: "Upfield".into(), long_name: "Upfield Line".into(), color: None },
             ],
             trips: vec![
                 Trip { id: "c1".into(), route: 0, service: 0, headsign: "West Footscray via Metro Tunnel".into() },
@@ -298,6 +310,7 @@ mod tests {
             calendars: vec![Calendar { service: 0, days: 0b11111, start: Date::from_ymd(2026, 12, 1), end: Date::from_ymd(2026, 12, 31) }],
             calendar_dates: vec![],
             transfers: vec![Transfer { from_stop: 1, to_stop: 1, kind: 4, min_seconds: None, from_trip: Some(0), to_trip: Some(1) }],
+            shapes: vec![],
         }
     }
 
@@ -314,6 +327,9 @@ mod tests {
         assert_eq!(rows[0].changes, "1");
         assert!(rows[0].legs[0].note.contains("Becomes a Sunbury train at Town Hall"), "{:?}", rows[0].legs[0]);
         assert!(rows[0].legs[0].title.ends_with("to West Footscray via Metro Tunnel"), "{:?}", rows[0].legs[0]);
+        // Every option with a journey comes with its map: here the stations have no position,
+        // so there is nothing to place, but the map is still there (and empty).
+        assert!(rows.iter().all(|r| r.map.is_some() == r.has_journey));
         // Boarding the same train at Town Hall shows the Sunbury part's headsign.
         let rows = s.plan(d, "Town Hall", "Arden", 8 * 3600).unwrap();
         assert!(rows[0].legs[0].title.ends_with("Sunbury train to West Footscray"), "{:?}", rows[0].legs[0]);

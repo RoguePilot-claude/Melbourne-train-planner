@@ -10,6 +10,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use trainplanner_core::map::{JourneyMap, MapLegKind, MapStopRole, TrackShapes, View};
 use trainplanner_core::session::{OptionView, PinSpec, Session};
 use trainplanner_core::{clock, parse_clock, Date, Feed};
 
@@ -47,6 +48,12 @@ struct App {
     data_dir: PathBuf,
     external_dir: Option<PathBuf>,
     suggestions: Vec<PinSpec>,
+    /// The map of each option in the last plan, and which one is shown.
+    maps: Vec<(String, Option<JourneyMap>)>,
+    selected: usize,
+    view: View,
+    /// Set until the map has a size, so the journey is fitted once it does.
+    fit_pending: bool,
 }
 
 type Shared = Arc<Mutex<App>>;
@@ -61,7 +68,16 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
     ui.set_time_text(clock(now).into());
     ui.set_day_offset(0);
     ui.set_top_inset(36.0);
-    let app: Shared = Arc::new(Mutex::new(App { session: Session::default(), data_dir, external_dir, suggestions: Vec::new() }));
+    let app: Shared = Arc::new(Mutex::new(App {
+        session: Session::default(),
+        data_dir,
+        external_dir,
+        suggestions: Vec::new(),
+        maps: Vec::new(),
+        selected: 0,
+        view: View::new(0.0, 0.0),
+        fit_pending: false,
+    }));
     refresh_date_label(&ui);
 
     // Load the saved timetable in the background.
@@ -193,6 +209,65 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
         plan(&ui, &a);
     });
 
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_select(move |i| {
+        let ui = weak.unwrap();
+        {
+            let mut g = a.lock().unwrap();
+            if i < 0 || i as usize >= g.maps.len() {
+                return;
+            }
+            g.selected = i as usize;
+            g.fit_pending = true;
+        }
+        ui.set_selected(i);
+        show_selected_map(&ui, &a);
+    });
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_map_resized(move |w, h| {
+        let ui = weak.unwrap();
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        {
+            let mut g = a.lock().unwrap();
+            let (w, h) = (w as f64, h as f64);
+            // A new size (full screen, or the phone turned): fit the journey again.
+            if (g.view.width - w).abs() > 1.0 || (g.view.height - h).abs() > 1.0 {
+                g.fit_pending = true;
+            }
+            g.view.resize(w, h);
+        }
+        draw_map(&ui, &a);
+    });
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_map_pan(move |dx, dy| {
+        let ui = weak.unwrap();
+        a.lock().unwrap().view.pan(dx as f64, dy as f64);
+        draw_map(&ui, &a);
+    });
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_map_zoom(move |f| {
+        let ui = weak.unwrap();
+        {
+            let mut g = a.lock().unwrap();
+            let (w, h) = (g.view.width, g.view.height);
+            g.view.zoom(f as f64, w / 2.0, h / 2.0);
+        }
+        draw_map(&ui, &a);
+    });
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_map_fit(move || {
+        let ui = weak.unwrap();
+        a.lock().unwrap().fit_pending = true;
+        draw_map(&ui, &a);
+    });
+
     ui.run()
 }
 
@@ -256,13 +331,178 @@ fn plan(ui: &AppWindow, app: &Shared) {
                 )
                 .into(),
             );
+            {
+                let mut g = app.lock().unwrap();
+                g.maps = rows.iter().map(|r| (r.label.clone(), r.map.clone())).collect();
+                g.selected = 0;
+                g.fit_pending = true;
+            }
+            ui.set_selected(0);
             ui.set_results(ModelRc::new(VecModel::from(rows.into_iter().map(option_row).collect::<Vec<_>>())));
+            show_selected_map(ui, app);
         }
         Err(e) => {
             ui.set_error(e.into());
             ui.set_results(ModelRc::new(VecModel::from(Vec::<OptionRow>::new())));
             ui.set_result_note("".into());
+            app.lock().unwrap().maps.clear();
+            ui.set_map_full(false);
         }
+    }
+}
+
+/// Puts the selected option's title, legend and (once the map has a size) drawing on screen.
+fn show_selected_map(ui: &AppWindow, app: &Shared) {
+    let (title, legend, empty) = {
+        let g = app.lock().unwrap();
+        match g.maps.get(g.selected) {
+            Some((label, Some(m))) => (label.clone(), legend_rows(m), m.is_empty()),
+            Some((label, None)) => (label.clone(), Vec::new(), true),
+            None => (String::new(), Vec::new(), true),
+        }
+    };
+    ui.set_map_title(title.into());
+    ui.set_map_legend(ModelRc::new(VecModel::from(legend)));
+    ui.set_map_empty(empty);
+    if empty {
+        ui.set_map_full(false);
+    }
+    draw_map(ui, app);
+}
+
+fn legend_rows(m: &JourneyMap) -> Vec<LegendRow> {
+    m.legs
+        .iter()
+        .map(|l| LegendRow {
+            color: slint::Color::from_argb_encoded(l.color),
+            text: match l.kind {
+                MapLegKind::Walk => "Walk (dashed)".into(),
+                MapLegKind::Bus => format!("{} (dashed)", l.line.as_deref().unwrap_or("Bus")).into(),
+                MapLegKind::Train => format!("{} train", l.line.as_deref().unwrap_or("")).into(),
+            },
+        })
+        .collect()
+}
+
+/// The network in grey, the journey in its line colours, station markers on top.
+fn draw_map(ui: &AppWindow, app: &Shared) {
+    let mut g = app.lock().unwrap();
+    if g.view.width <= 0.0 || g.view.height <= 0.0 {
+        return;
+    }
+    let Some((_, Some(map))) = g.maps.get(g.selected).cloned() else { return };
+    if g.fit_pending {
+        if let Some(b) = map.bounds() {
+            // Room at the sides for the station names next to the end markers.
+            let pad = (g.view.width / 5.0).clamp(36.0, 90.0);
+            g.view.fit(b, pad);
+        }
+        g.fit_pending = false;
+    }
+    let view = g.view;
+    let track: Option<Arc<TrackShapes>> = g.session.track();
+    drop(g);
+    let (network, lines, markers) = render(&map, track.as_deref(), &view);
+    ui.set_map_network(network.into());
+    ui.set_map_lines(ModelRc::new(VecModel::from(lines)));
+    ui.set_map_markers(ModelRc::new(VecModel::from(markers)));
+    ui.set_map_scale(scale_text(&view).into());
+}
+
+fn render(map: &JourneyMap, track: Option<&TrackShapes>, view: &View) -> (String, Vec<MapLine>, Vec<MapMarker>) {
+    let mut network = String::new();
+    if let Some(t) = track {
+        for shape in t.all() {
+            let p = view.path(shape);
+            if !p.is_empty() {
+                network.push(' ');
+                network.push_str(&p);
+            }
+        }
+    }
+    let white = slint::Color::from_argb_encoded(0xFFFF_FFFF);
+    let mut lines = Vec::new();
+    // A white casing under every line keeps it readable over the grey network.
+    for leg in &map.legs {
+        lines.push(MapLine { path: view.path(&leg.points).into(), color: white, width: 9.0 });
+    }
+    for leg in &map.legs {
+        let color = slint::Color::from_argb_encoded(leg.color);
+        let (path, width) = match leg.kind {
+            MapLegKind::Train => (view.path(&leg.points), 6.0),
+            MapLegKind::Bus | MapLegKind::Walk => (view.dashed_path(&leg.points, 7.0, 6.0), 5.0),
+        };
+        lines.push(MapLine { path: path.into(), color, width });
+    }
+    let markers = place_markers(map, view);
+    (network, lines, markers)
+}
+
+/// Station markers, with names placed so they don't cover each other or run off the map.
+/// Start and end are named first, then changes, then (only once zoomed in, like the Kotlin
+/// map) the stops on the way; each name tries the right, left, above and below its marker,
+/// and is left off if none of those is free.
+fn place_markers(map: &JourneyMap, view: &View) -> Vec<MapMarker> {
+    let close = view.metres_per_pixel() < 12.0;
+    let mut markers: Vec<MapMarker> = map
+        .stops
+        .iter()
+        .map(|s| {
+            let (x, y) = view.project(s.at);
+            let role = match s.role {
+                MapStopRole::Start => 0,
+                MapStopRole::End => 1,
+                MapStopRole::Change => 2,
+                MapStopRole::Stop => 3,
+            };
+            MapMarker { x: x as f32, y: y as f32, label: s.name.clone().into(), role, show_label: false, label_x: 0.0, label_y: 0.0 }
+        })
+        .filter(|m| m.x > -50.0 && m.y > -50.0 && (m.x as f64) < view.width + 50.0 && (m.y as f64) < view.height + 50.0)
+        .collect();
+    let mut order: Vec<usize> = (0..markers.len()).collect();
+    order.sort_by_key(|&i| markers[i].role);
+    let mut taken: Vec<(f32, f32, f32, f32)> = markers.iter().map(|m| (m.x - 8.0, m.y - 8.0, m.x + 8.0, m.y + 8.0)).collect();
+    let (w, h) = (view.width as f32, view.height as f32);
+    for i in order {
+        let m = &markers[i];
+        if m.role == 3 && !close {
+            continue;
+        }
+        // About 7 px a letter at 13 px, plus the tag's padding.
+        let per_char = if m.role == 3 { 6.2 } else { 7.4 };
+        let tw = m.label.chars().count() as f32 * per_char + 8.0;
+        let th = 20.0;
+        let candidates = [
+            (m.x + 11.0, m.y - th / 2.0),
+            (m.x - 11.0 - tw, m.y - th / 2.0),
+            (m.x - tw / 2.0, m.y - 12.0 - th),
+            (m.x - tw / 2.0, m.y + 12.0),
+        ];
+        let free = |r: (f32, f32, f32, f32)| {
+            r.0 >= 2.0
+                && r.1 >= 2.0
+                && r.2 <= w - 64.0 // keep clear of the zoom buttons
+                && r.3 <= h - 2.0
+                && !taken.iter().any(|t| r.0 < t.2 && t.0 < r.2 && r.1 < t.3 && t.1 < r.3)
+        };
+        if let Some(&(lx, ly)) = candidates.iter().find(|&&(lx, ly)| free((lx, ly, lx + tw, ly + th))) {
+            taken.push((lx, ly, lx + tw, ly + th));
+            let m = &mut markers[i];
+            m.show_label = true;
+            m.label_x = lx;
+            m.label_y = ly;
+        }
+    }
+    markers
+}
+
+/// "1 km" style scale: the width of 80 pixels, rounded.
+fn scale_text(view: &View) -> String {
+    let m = view.metres_per_pixel() * 80.0;
+    if m >= 1000.0 {
+        format!("80 px ≈ {:.1} km", m / 1000.0)
+    } else {
+        format!("80 px ≈ {:.0} m", (m / 10.0).round() * 10.0)
     }
 }
 

@@ -23,6 +23,30 @@ export struct OptionRow {
     legs: [LegRow],
 }
 
+// One line on the map: SVG path data in map pixels, its colour and width.
+export struct MapLine {
+    path: string,
+    color: color,
+    width: length,
+}
+
+// A station marker. role: 0 start, 1 end, 2 change, 3 stop on the way.
+export struct MapMarker {
+    x: length,
+    y: length,
+    label: string,
+    role: int,
+    show-label: bool,
+    // Top left of the name tag, placed by the app so names don't overlap or leave the map.
+    label-x: length,
+    label-y: length,
+}
+
+export struct LegendRow {
+    color: color,
+    text: string,
+}
+
 export struct Suggestion {
     label: string,
     // 0 = not pinned, else its place in the pinned order.
@@ -57,6 +81,121 @@ component Chip inherits Rectangle {
     }
     TouchArea {
         clicked => { root.clicked(); }
+    }
+}
+
+// The selected journey over the whole train network (grey), drawn from the timetable's
+// own track shapes, so it needs no internet. Drag to move, + and - to zoom.
+component JourneyMap inherits Rectangle {
+    in property <string> network;
+    in property <[MapLine]> lines;
+    in property <[MapMarker]> markers;
+    in property <string> scale-text;
+    callback resized(length, length);
+    callback pan(length, length);
+    callback zoom(float);
+    callback fit();
+    property <length> last-x;
+    property <length> last-y;
+    clip: true;
+    border-radius: 12px;
+    background: Palette.background;
+    init => { root.resized(self.width, self.height); }
+    changed width => { root.resized(self.width, self.height); }
+    changed height => { root.resized(self.width, self.height); }
+
+    Path {
+        x: 0; y: 0;
+        width: root.width; height: root.height;
+        viewbox-x: 0; viewbox-y: 0;
+        viewbox-width: root.width / 1px; viewbox-height: root.height / 1px;
+        commands: root.network != "" ? root.network : "M -10 -10 L -11 -11";
+        stroke: Palette.foreground.with-alpha(0.16);
+        stroke-width: 2px;
+    }
+    for l in root.lines: Path {
+        x: 0; y: 0;
+        width: root.width; height: root.height;
+        viewbox-x: 0; viewbox-y: 0;
+        viewbox-width: root.width / 1px; viewbox-height: root.height / 1px;
+        commands: l.path != "" ? l.path : "M -10 -10 L -11 -11";
+        stroke: l.color;
+        stroke-width: l.width;
+    }
+    for m in root.markers: Rectangle {
+        property <length> r: m.role == 3 ? 3.5px : m.role == 2 ? 7px : 8px;
+        x: m.x - r; y: m.y - r;
+        width: 2 * r; height: 2 * r;
+        border-radius: r;
+        background: m.role == 0 ? #1b5e20 : m.role == 1 ? #b71c1c : #ffffff;
+        border-color: #202124;
+        border-width: m.role == 2 ? 2.5px : 1px;
+    }
+    for m in root.markers: Rectangle {
+        visible: m.show-label;
+        x: m.label-x;
+        y: m.label-y;
+        width: label.preferred-width + 8px;
+        height: 20px;
+        border-radius: 4px;
+        background: Palette.background.with-alpha(0.85);
+        label := Text {
+            x: 4px;
+            text: m.label;
+            font-size: m.role == 3 ? 11px : 13px;
+            font-weight: m.role == 3 ? 400 : 600;
+            vertical-alignment: center;
+            height: parent.height;
+            color: Palette.foreground;
+        }
+    }
+    TouchArea {
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.last-x = self.mouse-x;
+                root.last-y = self.mouse-y;
+            }
+        }
+        moved => {
+            root.pan(self.mouse-x - root.last-x, self.mouse-y - root.last-y);
+            root.last-x = self.mouse-x;
+            root.last-y = self.mouse-y;
+        }
+        double-clicked => { root.zoom(2.0); }
+    }
+    VerticalLayout {
+        x: root.width - 60px;
+        y: 8px;
+        width: 52px;
+        height: self.preferred-height;
+        spacing: 6px;
+        alignment: start;
+        Button { text: "+"; clicked => { root.zoom(2.0); } }
+        Button { text: "−"; clicked => { root.zoom(0.5); } }
+        Button { text: "Fit"; clicked => { root.fit(); } }
+    }
+    Text {
+        x: 8px;
+        y: root.height - 22px;
+        text: root.scale-text;
+        font-size: 11px;
+        color: Palette.foreground.with-alpha(0.7);
+    }
+}
+
+component Legend inherits VerticalLayout {
+    in property <[LegendRow]> rows;
+    spacing: 2px;
+    for l in root.rows: HorizontalLayout {
+        spacing: 8px;
+        Rectangle {
+            width: 18px;
+            height: 6px;
+            y: 7px;
+            border-radius: 3px;
+            background: l.color;
+        }
+        Text { text: l.text; font-size: 12px; color: Palette.foreground; vertical-alignment: center; }
     }
 }
 
@@ -115,6 +254,16 @@ export component AppWindow inherits Window {
     in property <string> pinned-label;
     in property <[OptionRow]> results;
     in property <string> result-note;
+    in-out property <int> selected;
+
+    in property <string> map-title;
+    in property <string> map-network;
+    in property <[MapLine]> map-lines;
+    in property <[MapMarker]> map-markers;
+    in property <[LegendRow]> map-legend;
+    in property <string> map-scale;
+    in property <bool> map-empty;
+    in-out property <bool> map-full;
 
     callback download();
     callback import-local();
@@ -129,6 +278,11 @@ export component AppWindow inherits Window {
     callback toggle(int);
     callback clear-pins();
     callback plan();
+    callback select(int);
+    callback map-resized(length, length);
+    callback map-pan(length, length);
+    callback map-zoom(float);
+    callback map-fit();
 
     ScrollView {
         y: root.top-inset;
@@ -236,19 +390,62 @@ export component AppWindow inherits Window {
                         Text { text: "Wait"; width: 34px; font-weight: 600; font-size: 12px; color: Palette.foreground; }
                         Text { text: "Walk"; width: 34px; font-weight: 600; font-size: 12px; color: Palette.foreground; }
                     }
-                    for r in root.results: HorizontalLayout {
-                        spacing: 6px;
-                        Text { text: r.label; horizontal-stretch: 1; wrap: word-wrap; font-size: 12px; font-weight: r.fastest ? 600 : 400; color: Palette.foreground; }
-                        Text { text: r.arrive; width: 50px; font-size: 12px; font-weight: r.fastest ? 600 : 400; color: Palette.foreground; }
-                        Text { text: r.minutes; width: 32px; font-size: 12px; color: Palette.foreground; }
-                        Text { text: r.changes; width: 30px; font-size: 12px; color: Palette.foreground; }
-                        Text { text: r.wait; width: 34px; font-size: 12px; color: Palette.foreground; }
-                        Text { text: r.walk; width: 34px; font-size: 12px; color: Palette.foreground; }
+                    for r[i] in root.results: Rectangle {
+                        border-radius: 6px;
+                        background: i == root.selected ? Palette.accent-background.with-alpha(0.18) : transparent;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            padding-top: 4px;
+                            padding-bottom: 4px;
+                            Text { text: r.label; horizontal-stretch: 1; wrap: word-wrap; font-size: 12px; font-weight: r.fastest ? 600 : 400; color: Palette.foreground; }
+                            Text { text: r.arrive; width: 50px; font-size: 12px; font-weight: r.fastest ? 600 : 400; color: Palette.foreground; }
+                            Text { text: r.minutes; width: 32px; font-size: 12px; color: Palette.foreground; }
+                            Text { text: r.changes; width: 30px; font-size: 12px; color: Palette.foreground; }
+                            Text { text: r.wait; width: 34px; font-size: 12px; color: Palette.foreground; }
+                            Text { text: r.walk; width: 34px; font-size: 12px; color: Palette.foreground; }
+                        }
+                        TouchArea { clicked => { root.select(i); } }
                     }
                 }
             }
 
-            for r in root.results: Card {
+            if root.results.length > 0: Card {
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            Text { text: "Map: " + root.map-title; font-weight: 600; wrap: word-wrap; color: Palette.foreground; }
+                            Text { text: "Tap an option above to show it here."; font-size: 12px; color: Palette.foreground.with-alpha(0.7); }
+                        }
+                        Button { text: "Full screen"; enabled: !root.map-empty; clicked => { root.map-full = true; } }
+                    }
+                    if root.map-empty: Text {
+                        text: "No positions for these stations in the timetable.";
+                        wrap: word-wrap;
+                        color: Palette.foreground;
+                    }
+                    if !root.map-empty && !root.map-full: JourneyMap {
+                        height: 340px;
+                        network: root.map-network;
+                        lines: root.map-lines;
+                        markers: root.map-markers;
+                        scale-text: root.map-scale;
+                        resized(w, h) => { root.map-resized(w, h); }
+                        pan(x, y) => { root.map-pan(x, y); }
+                        zoom(f) => { root.map-zoom(f); }
+                        fit => { root.map-fit(); }
+                    }
+                    if !root.map-empty: Legend { rows: root.map-legend; }
+                }
+            }
+
+            for r[i] in root.results: Card {
+                border-width: i == root.selected ? 2px : 0px;
+                border-color: Palette.accent-background;
+                TouchArea { clicked => { root.select(i); } }
                 VerticalLayout {
                     padding: 12px;
                     spacing: 6px;
@@ -274,6 +471,41 @@ export component AppWindow inherits Window {
                 }
             }
             Rectangle { height: 40px; }
+        }
+    }
+
+    // Full screen map, over everything (outside the scrolling page, so dragging moves the map).
+    if root.map-full: Rectangle {
+        background: Palette.background;
+        TouchArea {} // keeps taps from reaching the page underneath
+        JourneyMap {
+            y: root.top-inset;
+            height: root.height - root.top-inset;
+            border-radius: 0px;
+            network: root.map-network;
+            lines: root.map-lines;
+            markers: root.map-markers;
+            scale-text: root.map-scale;
+            resized(w, h) => { root.map-resized(w, h); }
+            pan(x, y) => { root.map-pan(x, y); }
+            zoom(f) => { root.map-zoom(f); }
+            fit => { root.map-fit(); }
+        }
+        Rectangle {
+            x: 12px;
+            y: root.top-inset + 12px;
+            width: min(root.width - 100px, legend.preferred-width + 16px);
+            height: legend.preferred-height + 16px;
+            border-radius: 8px;
+            background: Palette.alternate-background.with-alpha(0.92);
+            legend := Legend { x: 8px; y: 8px; rows: root.map-legend; }
+        }
+        Button {
+            x: root.width - self.width - 64px;
+            // Clear of the gesture bar at the bottom of the screen.
+            y: root.height - self.height - 72px;
+            text: "Close";
+            clicked => { root.map-full = false; }
         }
     }
 }
