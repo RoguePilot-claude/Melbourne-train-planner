@@ -66,6 +66,19 @@ day-to-day use: Android runs debug builds about three times slower (loading a da
 timetable took 9.7 s in debug and 3.5 s in release on the emulator). The release build is
 signed with your local debug key so it installs without extra setup.
 
+### Or download a build from GitHub
+
+The **Android release** workflow (`.github/workflows/android-release.yml`) runs the tests,
+builds the Kotlin app and the Rust app (arm64), and publishes both APKs as a GitHub
+release. Start it from the Actions tab with **Run workflow**, or push a tag such as
+`v0.2.0` (a tag with a dash, like `v0.2.0-test1`, makes a pre-release). On the phone, open
+the release page, download an APK and open it.
+
+Builds are signed with a test key kept in the repository secrets `ANDROID_KEYSTORE_B64`
+(the PKCS12 keystore, base64) and `ANDROID_KEYSTORE_PASSWORD`, so each new build installs
+over the last. Without them a throwaway key is used, and you have to uninstall before
+installing the next build.
+
 ## 3. Load the timetable in the app
 
 Two ways, both on the first screen:

@@ -23,8 +23,9 @@ android {
         applicationId = "au.trainplanner.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        // GitHub builds pass the run number, so each test release installs over the last one.
+        versionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 1
+        versionName = System.getenv("APP_VERSION_NAME") ?: "0.1.0"
 
         buildConfigField("String", "TRANSPORT_VIC_API_KEY", localString("transportVicApiKey"))
         buildConfigField(
@@ -39,12 +40,26 @@ android {
         buildConfigField("String", "GTFSR_TRIP_UPDATES_URL", localString("gtfsrTripUpdatesUrl"))
     }
 
+    // GitHub builds sign with a fixed test key (repository secrets), so updates install over
+    // each other on a phone. Local builds use the debug key.
+    val ciKeystore = System.getenv("ANDROID_KEYSTORE")?.let { file(it) }?.takeIf { it.exists() }
+    signingConfigs {
+        if (ciKeystore != null) {
+            create("ci") {
+                storeFile = ciKeystore
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "trainplanner"
+                keyPassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Signed with the local debug key so the faster release build can be installed with
-            // adb or from a file. Use a real upload key instead before publishing anywhere.
-            signingConfig = signingConfigs.getByName("debug")
+            // Signed so the faster release build installs from a file. Use a real upload key
+            // instead before publishing to a store.
+            signingConfig = signingConfigs.getByName(if (ciKeystore != null) "ci" else "debug")
         }
     }
     buildFeatures {
