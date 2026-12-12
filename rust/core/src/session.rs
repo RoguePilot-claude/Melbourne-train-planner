@@ -3,7 +3,7 @@
 //! onto Slint; tests drive them directly.
 
 use crate::links::WalkingLink;
-use crate::live::{journey_live, LiveFeed, LiveLevel};
+use crate::live::{journey_live_on, trains_for, with_live, LiveFeed, LiveLevel};
 use crate::map::{journey_map, JourneyMap, TrackShapes};
 use crate::planner::{Planner, REASONABLE_EXTRA_MINUTES};
 use crate::timetable::{self, is_bus, replacement_buses, vehicle_name, Journey, Leg, Timetable};
@@ -50,13 +50,16 @@ pub struct Session {
     shapes: Option<Arc<TrackShapes>>,
     links: Vec<WalkingLink>,
     built: Option<(Date, Timetable, Vec<String>)>,
-    /// The journeys behind the last plan, so live news can be laid over them later.
-    last_plan: Option<(Date, Vec<Option<Journey>>)>,
+    /// The day's timetable with live delays and cancellations applied, used to plan that day.
+    live_tt: Option<(Date, Timetable)>,
+    /// The journeys behind the last plan, so live news can be laid over them later, and
+    /// whether they were planned on live times.
+    last_plan: Option<(Date, Vec<Option<Journey>>, bool)>,
 }
 
 impl Default for Session {
     fn default() -> Self {
-        Session { feed: None, shapes: None, links: links::defaults(), built: None, last_plan: None }
+        Session { feed: None, shapes: None, links: links::defaults(), built: None, live_tt: None, last_plan: None }
     }
 }
 
@@ -65,6 +68,34 @@ impl Session {
         self.shapes = Some(Arc::new(TrackShapes::new(&feed.shapes)));
         self.feed = Some(feed);
         self.built = None;
+        self.live_tt = None;
+    }
+
+    /// Plans for `date` from now on use the live feed's times: late trains moved, cancelled
+    /// ones left out. None goes back to the timetable.
+    pub fn set_live(&mut self, date: Date, feed: Option<&LiveFeed>) {
+        self.live_tt = None;
+        let Some(feed) = feed else { return };
+        if self.ensure(date).is_none() {
+            return;
+        }
+        let tt = &self.built.as_ref().unwrap().1;
+        self.live_tt = with_live(tt, feed).map(|t| (date, t));
+    }
+
+    /// Whether the last plan used live times.
+    pub fn planned_live(&self) -> bool {
+        self.last_plan.as_ref().is_some_and(|p| p.2)
+    }
+
+    /// The timetable to plan `date` with (live if set for it), and whether it is live.
+    fn plan_tt(&self, date: Date) -> Option<(&Timetable, bool)> {
+        if let Some((d, t)) = &self.live_tt {
+            if *d == date {
+                return Some((t, true));
+            }
+        }
+        self.built.as_ref().filter(|b| b.0 == date).map(|b| (&b.1, false))
     }
 
     /// The railway track of the whole network, for the map (empty if the feed had no shapes).
@@ -138,7 +169,8 @@ impl Session {
     /// change that gets there within [`REASONABLE_EXTRA_MINUTES`] of it.
     pub fn plan(&mut self, date: Date, from: &str, to: &str, time: Seconds) -> Result<Vec<OptionView>, String> {
         let shapes = self.shapes.clone();
-        let tt = self.tt(date).ok_or("Load a timetable first")?;
+        self.ensure(date).ok_or("Load a timetable first")?;
+        let (tt, times_live) = self.plan_tt(date).ok_or("Load a timetable first")?;
         let a = tt.station_by_name(from).ok_or_else(|| format!("No station called \"{from}\""))?;
         let b = tt.station_by_name(to).ok_or_else(|| format!("No station called \"{to}\""))?;
         if a == b {
@@ -175,15 +207,27 @@ impl Session {
                 v
             })
             .collect();
-        self.last_plan = Some((date, rows.into_iter().map(|r| r.journey).collect()));
+        self.last_plan = Some((date, rows.into_iter().map(|r| r.journey).collect(), times_live));
         Ok(views)
+    }
+
+    /// Live train positions for option `option` of the last plan: (lat, lon, true for a
+    /// train on the trip, false for another train on its lines).
+    pub fn live_trains(&self, option: usize, feed: &LiveFeed) -> Vec<(f64, f64, bool)> {
+        let Some((date, journeys, _)) = &self.last_plan else { return Vec::new() };
+        let Some(Some(j)) = journeys.get(option) else { return Vec::new() };
+        let Some((tt, _)) = self.plan_tt(*date) else { return Vec::new() };
+        trains_for(j, tt, feed).into_iter().map(|(v, own)| (v.lat, v.lon, own)).collect()
     }
 
     /// Lays live news over the options of the last plan (same order as [Session::plan]
     /// returned them). Clears it when `feed` is None.
     pub fn apply_live(&mut self, views: &mut [OptionView], feed: Option<&LiveFeed>) {
-        let Some((date, journeys)) = self.last_plan.clone() else { return };
-        let Some(tt) = self.tt(date) else { return };
+        let Some((date, journeys, times_live)) = self.last_plan.clone() else { return };
+        if self.ensure(date).is_none() {
+            return;
+        }
+        let Some((tt, _)) = self.plan_tt(date) else { return };
         for (v, j) in views.iter_mut().zip(&journeys) {
             v.live_summary.clear();
             v.live_level = LiveLevel::None;
@@ -193,7 +237,7 @@ impl Session {
                 l.live_level = LiveLevel::None;
             }
             let (Some(feed), Some(j)) = (feed, j) else { continue };
-            let live = journey_live(j, tt, feed);
+            let live = journey_live_on(j, tt, feed, times_live);
             v.live_summary = live.summary;
             v.live_level = live.level;
             v.alerts = live.alerts.into_iter().map(|a| (a.header, a.description)).collect();
@@ -209,6 +253,7 @@ fn leg_view(tt: &Timetable, leg: &Leg) -> LegView {
     match *leg {
         Leg::Ride { from, to, start, end, stops, .. } => {
             let segs = tt.ride_segments(leg);
+            let platforms = tt.platforms(leg);
             let note = segs[1..]
                 .iter()
                 .map(|&(line, at)| {
@@ -228,8 +273,8 @@ fn leg_view(tt: &Timetable, leg: &Leg) -> LegView {
                 ),
                 detail: format!(
                     "{} → {}, arrive {} ({} stop{})",
-                    tt.station(from).name,
-                    tt.station(to).name,
+                    with_platform(&tt.station(from).name, platforms.0),
+                    with_platform(&tt.station(to).name, platforms.1),
                     clock(end),
                     stops,
                     if stops == 1 { "" } else { "s" }
@@ -247,6 +292,14 @@ fn leg_view(tt: &Timetable, leg: &Leg) -> LegView {
     }
 }
 
+/// "Westall (platform 1)", or just the name when the platform isn't known.
+fn with_platform(name: &str, platform: Option<&str>) -> String {
+    match platform {
+        Some(p) => format!("{name} (platform {p})"),
+        None => name.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,7 +307,7 @@ mod tests {
 
     /// A tiny feed with a Metro Tunnel style in-seat transfer at Town Hall.
     fn feed() -> Feed {
-        let stop = |id: &str, name: &str| Stop { id: id.into(), name: format!("{name} Railway Station"), parent: None, location_type: 1, lat: f64::NAN, lon: f64::NAN };
+        let stop = |id: &str, name: &str| Stop { id: id.into(), name: format!("{name} Railway Station"), parent: None, location_type: 1, lat: f64::NAN, lon: f64::NAN, platform: String::new() };
         let st = |stop: u32, t: i32| StopTime { stop, arrival: t, departure: t };
         let hm = |h: i32, m: i32| h * 3600 + m * 60;
         Feed {
@@ -327,5 +380,34 @@ mod tests {
         let sat = Date::from_ymd(2026, 12, 19);
         let rows = s.plan(sat, "Westall", "Upfield", 8 * 3600).unwrap_or_default();
         assert!(rows.is_empty() || !rows[0].has_journey);
+    }
+
+    #[test]
+    fn platforms_show_on_legs_and_live_times_replan() {
+        let mut f = feed();
+        f.stops[0].platform = "2".into();
+        let mut s = Session::default();
+        s.set_feed(Arc::new(f));
+        let d = Date::from_ymd(2026, 12, 14);
+        let rows = s.plan(d, "Westall", "Upfield", 7 * 3600 + 55 * 60).unwrap();
+        assert!(rows[0].legs[0].detail.starts_with("Westall (platform 2) → Arden, arrive"), "{:?}", rows[0].legs[0]);
+        assert!(!s.planned_live());
+        // The Upfield train cancelled: planned on live times, no trip gets there.
+        let mut live = crate::live::LiveFeed::default();
+        live.cancelled.insert("u1".into());
+        s.set_live(d, Some(&live));
+        let rows = s.plan(d, "Westall", "Upfield", 7 * 3600 + 55 * 60).unwrap_or_default();
+        assert!(rows.iter().all(|r| !r.has_journey), "{rows:?}");
+        assert!(rows.is_empty() || s.planned_live());
+        // Live times off again: back to the timetable.
+        s.set_live(d, None);
+        let rows = s.plan(d, "Westall", "Upfield", 7 * 3600 + 55 * 60).unwrap();
+        assert_eq!(rows[0].arrive, "09:26");
+        assert!(!s.planned_live());
+        // Live trains on the map: the trip's own train and others on its lines.
+        let mut pos = crate::live::LiveFeed::default();
+        let v = |t: &str, r: &str| crate::live::Vehicle { trip_id: t.into(), route_id: r.into(), lat: -37.7, lon: 144.9, ..Default::default() };
+        pos.vehicles = vec![v("u1", "UFD"), v("u9", "UFD"), v("x", "PKM")];
+        assert_eq!(s.live_trains(0, &pos), vec![(-37.7, 144.9, true), (-37.7, 144.9, false)]);
     }
 }

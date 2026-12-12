@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use trainplanner_core::favourites::{self, Favourite};
-use trainplanner_core::live::{read_feed, LiveFeed, KEY_HEADERS, SERVICE_ALERTS_URL, TRIP_UPDATES_URL};
+use trainplanner_core::live::{read_feed, LiveFeed, KEY_HEADERS, SERVICE_ALERTS_URL, TRIP_UPDATES_URL, VEHICLE_POSITIONS_URL};
 use trainplanner_core::map::{JourneyMap, MapLegKind, MapStopRole, TrackShapes, View};
 use trainplanner_core::planner::REASONABLE_EXTRA_MINUTES;
 use trainplanner_core::session::{OptionView, Session};
@@ -34,6 +34,8 @@ const LIVE_KEY_FILE: &str = "live_key.txt";
 const LIVE_EVERY: Duration = Duration::from_secs(120);
 /// ...for this long after planning, to save data when the app is left open.
 const LIVE_FOR: Duration = Duration::from_secs(60 * 60);
+/// Live delays older than this aren't used to plan.
+const LIVE_PLAN_FOR: Duration = Duration::from_secs(10 * 60);
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
@@ -79,6 +81,10 @@ struct App {
     live: Option<LiveFeed>,
     live_busy: bool,
     live_at: Option<Instant>,
+    /// When the live info on hand was received.
+    live_got: Option<Instant>,
+    /// The last trip planned (from, to, leave time, date), to plan again on new live info.
+    last_request: Option<(String, String, i32, Day)>,
 }
 
 type Shared = Arc<Mutex<App>>;
@@ -134,6 +140,8 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
         live: None,
         live_busy: false,
         live_at: None,
+        live_got: None,
+        last_request: None,
     }));
     show_favourites(&ui, &app);
     refresh_date_label(&ui);
@@ -504,27 +512,57 @@ fn plan(ui: &AppWindow, app: &Shared) {
         return;
     };
     ui.set_error("".into());
+    let from = ui.get_from_text().trim().to_string();
+    let to = ui.get_to_text().trim().to_string();
+    run_plan(ui, app, (from, to, time, date), false);
+}
+
+/// Plans again with the last request, on new live info, keeping the option shown.
+fn replan_live(ui: &AppWindow, app: &Shared) {
+    let request = {
+        let g = app.lock().unwrap();
+        match &g.last_request {
+            Some(r) if r.3 == local_now().0 => r.clone(),
+            _ => return,
+        }
+    };
+    run_plan(ui, app, request, true);
+}
+
+/// Uses live times to plan today when live info is on hand and recent, else the timetable.
+fn use_live_times(g: &mut App, date: Day) {
+    let fresh = date == local_now().0 && g.live_got.is_some_and(|t| t.elapsed() < LIVE_PLAN_FOR);
+    let feed = if fresh { g.live.clone() } else { None };
+    g.session.set_live(date, feed.as_ref());
+}
+
+fn run_plan(ui: &AppWindow, app: &Shared, request: (String, String, i32, Day), quiet: bool) {
+    let (from, to, time, date) = request.clone();
     let started = std::time::Instant::now();
     let result = {
         let mut g = app.lock().unwrap();
-        g.session.plan(date, &ui.get_from_text(), &ui.get_to_text(), time)
+        use_live_times(&mut g, date);
+        g.session.plan(date, &from, &to, time)
     };
     match result {
         Ok(rows) => {
+            let live_times = app.lock().unwrap().session.planned_live();
             ui.set_result_note(
                 format!(
-                    "{} option{}, planned in {} ms for {} {}",
+                    "{} option{}, planned in {} ms for {} {}{}",
                     rows.len(),
                     if rows.len() == 1 { "" } else { "s" },
                     started.elapsed().as_millis(),
                     date.weekday_name(),
-                    date
+                    date,
+                    if live_times { ", with live times" } else { "" }
                 )
                 .into(),
             );
-            {
+            let keep = {
                 let mut g = app.lock().unwrap();
                 let n = rows.len();
+                let keep = quiet && n == g.views.len() && g.selected < n;
                 g.maps = rows
                     .iter()
                     .enumerate()
@@ -539,18 +577,28 @@ fn plan(ui: &AppWindow, app: &Shared) {
                         map: r.map.clone(),
                     })
                     .collect();
-                g.selected = 0;
-                g.fit_pending = true;
                 g.views = rows;
                 g.plan_date = Some(date);
-                g.planned_at = Some(Instant::now());
-                let trip = format!("{}\t{}", ui.get_from_text().trim(), ui.get_to_text().trim());
-                let _ = std::fs::write(g.data_dir.join(LAST_TRIP_FILE), trip);
+                g.last_request = Some(request);
+                if !keep {
+                    g.selected = 0;
+                    g.fit_pending = true;
+                }
+                if !quiet {
+                    g.planned_at = Some(Instant::now());
+                    let _ = std::fs::write(g.data_dir.join(LAST_TRIP_FILE), format!("{from}\t{to}"));
+                }
+                keep
+            };
+            if !keep {
+                ui.set_selected(0);
+                ui.set_results(ModelRc::new(VecModel::from(Vec::<OptionRow>::new())));
             }
-            ui.set_selected(0);
-            ui.set_results(ModelRc::new(VecModel::from(Vec::<OptionRow>::new())));
             apply_live(ui, app);
             show_selected_map(ui, app);
+            if quiet {
+                return;
+            }
             let stale = {
                 let g = app.lock().unwrap();
                 !g.live_key.is_empty() && date == local_now().0 && g.live_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(60))
@@ -560,6 +608,9 @@ fn plan(ui: &AppWindow, app: &Shared) {
             }
         }
         Err(e) => {
+            if quiet {
+                return;
+            }
             ui.set_error(e.into());
             ui.set_results(ModelRc::new(VecModel::from(Vec::<OptionRow>::new())));
             ui.set_result_note("".into());
@@ -624,8 +675,36 @@ fn draw_map(ui: &AppWindow, app: &Shared) {
     }
     let view = g.view;
     let track: Option<Arc<TrackShapes>> = g.session.track();
+    let (today, now) = local_now();
+    let trains = match &g.live {
+        Some(feed) if g.plan_date == Some(today) => g.session.live_trains(g.selected, feed),
+        _ => Vec::new(),
+    };
+    let live_note = if trains.is_empty() {
+        String::new()
+    } else {
+        let at = g.live_got.map(|t| now - t.elapsed().as_secs() as i32).unwrap_or(now);
+        let own = trains.iter().any(|t| t.2);
+        format!(
+            "Live trains at {}: {}grey dots are other trains on these lines.",
+            clock(at.max(0)),
+            if own { "the blue dot is your train, " } else { "" }
+        )
+    };
     drop(g);
-    let (network, lines, markers) = render(&map, track.as_deref(), &view);
+    ui.set_map_live(live_note.into());
+    let (network, lines, mut markers) = render(&map, track.as_deref(), &view);
+    // Other trains under yours.
+    let mut trains = trains;
+    trains.sort_by_key(|t| t.2);
+    for (lat, lon, own) in trains {
+        let (x, y) = view.project(trainplanner_core::map::LatLon::new(lat, lon));
+        if x < -20.0 || y < -20.0 || x > view.width + 20.0 || y > view.height + 20.0 {
+            continue;
+        }
+        let role = if own { 4 } else { 5 };
+        markers.push(MapMarker { x: x as f32, y: y as f32, label: SharedString::new(), role, show_label: false, label_x: 0.0, label_y: 0.0 });
+    }
     ui.set_map_network(network.into());
     ui.set_map_lines(ModelRc::new(VecModel::from(lines)));
     ui.set_map_markers(ModelRc::new(VecModel::from(markers)));
@@ -818,7 +897,11 @@ fn fetch_live(ui: &AppWindow, app: &Shared) {
             match result {
                 Ok(feed) => {
                     let alerts = feed.alerts.iter().filter(|a| a.active_at(feed.fetched_at)).count();
-                    app.lock().unwrap().live = Some(feed);
+                    {
+                        let mut g = app.lock().unwrap();
+                        g.live = Some(feed);
+                        g.live_got = Some(Instant::now());
+                    }
                     let mut status = format!("Live info from {}", clock(local_now().1));
                     status += &match alerts {
                         0 => ", no service alerts on the network.".to_string(),
@@ -829,7 +912,10 @@ fn fetch_live(ui: &AppWindow, app: &Shared) {
                         status += " Live info only shows on today's trips.";
                     }
                     ui.set_live_status(status.into());
+                    // Plan today's trip again on the live times, then lay the news over it.
+                    replan_live(&ui, &app);
                     apply_live(&ui, &app);
+                    draw_map(&ui, &app);
                 }
                 Err(e) => ui.set_live_status(e.into()),
             }
@@ -844,7 +930,7 @@ fn download_live(key: &str) -> Result<LiveFeed, String> {
         .map(|d| d.as_secs() as i64)
         .unwrap_or_default();
     let mut feed = LiveFeed { fetched_at, ..Default::default() };
-    for url in [TRIP_UPDATES_URL, SERVICE_ALERTS_URL] {
+    let get = |url: &str| -> Result<Vec<u8>, String> {
         let mut req = agent.get(url);
         for h in KEY_HEADERS {
             req = req.set(h, key);
@@ -859,7 +945,15 @@ fn download_live(key: &str) -> Result<LiveFeed, String> {
         })?;
         let mut bytes = Vec::new();
         resp.into_reader().take(32 << 20).read_to_end(&mut bytes).map_err(|e| format!("Live feed download failed: {e}"))?;
-        read_feed(&bytes, &mut feed).map_err(|e| format!("Couldn't read the live feed: {e}"))?;
+        Ok(bytes)
+    };
+    for url in [TRIP_UPDATES_URL, SERVICE_ALERTS_URL] {
+        read_feed(&get(url)?, &mut feed).map_err(|e| format!("Couldn't read the live feed: {e}"))?;
+    }
+    // Train positions are only for the map, so delays still show if this one fails.
+    match get(VEHICLE_POSITIONS_URL).and_then(|b| read_feed(&b, &mut feed)) {
+        Ok(()) => {}
+        Err(e) => log::warn!("train positions: {e}"),
     }
     Ok(feed)
 }

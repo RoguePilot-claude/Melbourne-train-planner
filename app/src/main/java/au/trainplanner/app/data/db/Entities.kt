@@ -14,6 +14,7 @@ data class StopEntity(
     val lon: Double?,
     val locationType: Int,
     val parentStation: String?,
+    val platformCode: String? = null,
 )
 
 @Entity(tableName = "routes")

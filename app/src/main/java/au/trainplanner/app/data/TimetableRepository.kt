@@ -89,7 +89,7 @@ class TimetableRepository(
         }
 
         val gtfs = InMemoryGtfs()
-        dao.allStops().forEach { gtfs.stop(GtfsStop(it.id, it.name, it.lat, it.lon, it.locationType, it.parentStation)) }
+        dao.allStops().forEach { gtfs.stop(GtfsStop(it.id, it.name, it.lat, it.lon, it.locationType, it.parentStation, it.platformCode)) }
         dao.allRoutes().forEach { gtfs.route(GtfsRoute(it.id, it.shortName, it.longName, it.type, it.color)) }
         calendars.forEach(gtfs::calendar)
         dates.forEach(gtfs::calendarDate)

@@ -24,6 +24,34 @@ pub struct Stop {
     /// Position for the map; NaN when the feed has none.
     pub lat: f64,
     pub lon: f64,
+    /// The platform number riders see ("1", "2A"), empty if none. Kept after the main cache
+    /// record (see [Feed::save_cache]) so caches from before it still load.
+    #[serde(skip)]
+    pub platform: String,
+}
+
+/// The platform number riders see: `platform_code` if given, else "Platform N" in the name.
+pub fn platform_from_name(name: &str, platform_code: &str) -> String {
+    let code = platform_code.trim();
+    if !code.is_empty() {
+        return code.to_string();
+    }
+    let lower = name.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("platform") {
+        let start = from + at;
+        let before_ok = start == 0 || !lower.as_bytes()[start - 1].is_ascii_alphanumeric();
+        let rest = &name[start + "platform".len()..];
+        let trimmed = rest.trim_start();
+        if before_ok && trimmed.len() < rest.len() {
+            let word: String = trimmed.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            if !word.is_empty() {
+                return word;
+            }
+        }
+        from = start + "platform".len();
+    }
+    String::new()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -227,9 +255,11 @@ impl Feed {
             let id = h.get(r, "stop_id").to_string();
             stop_ix.insert(id.clone(), feed.stops.len() as u32);
             parents.push(Some(h.get(r, "parent_station").to_string()).filter(|s| !s.is_empty()));
+            let name = h.get(r, "stop_name").to_string();
             feed.stops.push(Stop {
                 id,
-                name: h.get(r, "stop_name").to_string(),
+                platform: platform_from_name(&name, h.get(r, "platform_code")),
+                name,
                 parent: None,
                 location_type: h.get(r, "location_type").parse().unwrap_or(0),
                 lat: h.get(r, "stop_lat").parse().unwrap_or(f64::NAN),
@@ -349,6 +379,10 @@ impl Feed {
             let mut w = BufWriter::new(File::create(&tmp)?);
             w.write_all_magic()?;
             bincode::serialize_into(&mut w, self)?;
+            // Platform numbers, one per stop, after the feed: an older cache simply ends
+            // before them.
+            let platforms: Vec<&str> = self.stops.iter().map(|s| s.platform.as_str()).collect();
+            bincode::serialize_into(&mut w, &platforms)?;
         }
         std::fs::rename(tmp, path)?;
         Ok(())
@@ -361,7 +395,14 @@ impl Feed {
         if &magic != CACHE_MAGIC {
             return Err(Error::Missing("Timetable cache is from another version; import again".into()));
         }
-        Ok(bincode::deserialize_from(r)?)
+        let mut feed: Feed = bincode::deserialize_from(&mut r)?;
+        let platforms: Vec<String> = bincode::deserialize_from(&mut r).unwrap_or_default();
+        if platforms.len() == feed.stops.len() {
+            for (s, p) in feed.stops.iter_mut().zip(platforms) {
+                s.platform = p;
+            }
+        }
+        Ok(feed)
     }
 }
 
@@ -527,6 +568,28 @@ d,-37.90,145.00,2\nd,-37.90,145.10,1\n"),
         let back = Feed::load_cache(&path).unwrap();
         assert_eq!(back.shapes, feed.shapes);
         assert_eq!(back.routes[0].color, Some(0xFF27_9FD5));
+        // Platform numbers come back too, and a cache from before them still loads, without them.
+        assert_eq!(feed.stops[1].platform, "1");
+        assert_eq!(back.stops[1].platform, "1");
+        let old = dir.join("old.cache");
+        {
+            let mut w = std::fs::File::create(&old).unwrap();
+            w.write_all(CACHE_MAGIC).unwrap();
+            bincode::serialize_into(&mut w, &feed).unwrap();
+        }
+        let back = Feed::load_cache(&old).unwrap();
+        assert_eq!(back.stops.len(), 3);
+        assert_eq!(back.stops[1].platform, "");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn platform_numbers_from_platform_code_or_the_name() {
+        assert_eq!(platform_from_name("Westall", " 2 "), "2");
+        assert_eq!(platform_from_name("Southern Cross platform 2A", ""), "2A");
+        assert_eq!(platform_from_name("Southern Cross Platform 2A", "7"), "7");
+        assert_eq!(platform_from_name("Flinders Street Station", ""), "");
+        assert_eq!(platform_from_name("Replatform 3", ""), "");
+        assert_eq!(platform_from_name("Platform", ""), "");
     }
 }

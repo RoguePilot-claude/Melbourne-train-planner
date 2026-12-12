@@ -27,7 +27,10 @@ Checked on 11 December 2026. Each fact says where it was read.
   `Ocp-Apim-Subscription-Key`. The apps send both. Limit: 24 calls per 60 seconds.
 - Addresses used (from the OpenAPI files):
   `https://api.opendata.transport.vic.gov.au/opendata/public-transport/gtfs/realtime/v1/metro/trip-updates`
-  and `.../metro/service-alerts`.
+  `.../metro/service-alerts` and `.../metro/vehicle-positions` (train positions for the
+  map; read on a best-effort basis, so a failure there doesn't stop delays showing).
+- Platforms come from the `platform_code` column of `stops.txt`; when it is empty the
+  stop name is checked for "Platform N".
 - The apps match live trips to timetable trips by GTFS `trip_id`, and stops by
   `stop_id`. That the realtime ids equal the schedule ids is the GTFS-R standard but has
   not been checked against the live feed yet (it needs a key).

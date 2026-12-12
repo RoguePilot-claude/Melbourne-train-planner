@@ -154,14 +154,16 @@ component JourneyMap inherits Rectangle {
         stroke: l.color;
         stroke-width: l.width;
     }
+    // Roles: 0 start, 1 end, 2 change, 3 stop on the way, 4 your train (live), 5 another
+    // train on the same lines (live).
     for m in root.markers: Rectangle {
-        property <length> r: m.role == 3 ? 3.5px : m.role == 2 ? 7px : 8px;
+        property <length> r: m.role == 3 ? 3.5px : m.role == 5 ? 4.5px : m.role == 2 || m.role == 4 ? 7px : 8px;
         x: m.x - r; y: m.y - r;
         width: 2 * r; height: 2 * r;
         border-radius: r;
-        background: m.role == 0 ? #1b5e20 : m.role == 1 ? #b71c1c : #ffffff;
-        border-color: #202124;
-        border-width: m.role == 2 ? 2.5px : 1px;
+        background: m.role == 0 ? #1b5e20 : m.role == 1 ? #b71c1c : m.role == 4 ? #1565c0 : m.role == 5 ? #5f6368 : #ffffff;
+        border-color: m.role >= 4 ? #ffffff : #202124;
+        border-width: m.role == 2 || m.role == 4 ? 2.5px : 1px;
     }
     for m in root.markers: Rectangle {
         visible: m.show-label;
@@ -301,6 +303,8 @@ export component AppWindow inherits Window {
     in property <string> map-scale;
     in property <bool> map-empty;
     in property <string> map-subtitle;
+    // "Live trains at 10:42: ..." when train positions are shown, else empty.
+    in property <string> map-live;
     // 0 = Trip (plan and options), 1 = Map, 2 = Saved trips.
     in-out property <int> tab;
 
@@ -705,6 +709,12 @@ export component AppWindow inherits Window {
                 color: Palette.foreground;
             }
             if root.results.length > 0 && !root.map-empty: Legend { rows: root.map-legend; }
+            if root.results.length > 0 && !root.map-empty && root.map-live != "": Text {
+                text: root.map-live;
+                font-size: 12px;
+                wrap: word-wrap;
+                color: #1565c0;
+            }
             if root.results.length > 0 && !root.map-empty: JourneyMap {
                 vertical-stretch: 1;
                 network: root.map-network;

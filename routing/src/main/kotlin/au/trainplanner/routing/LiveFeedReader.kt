@@ -10,6 +10,8 @@ object LiveFeedReader {
         "https://api.opendata.transport.vic.gov.au/opendata/public-transport/gtfs/realtime/v1/metro/trip-updates"
     const val SERVICE_ALERTS_URL =
         "https://api.opendata.transport.vic.gov.au/opendata/public-transport/gtfs/realtime/v1/metro/service-alerts"
+    const val VEHICLE_POSITIONS_URL =
+        "https://api.opendata.transport.vic.gov.au/opendata/public-transport/gtfs/realtime/v1/metro/vehicle-positions"
 
     /** The portal's page names the header KeyID and its OpenAPI files name the second, so both are sent. */
     val KEY_HEADERS = listOf("KeyID", "Ocp-Apim-Subscription-Key")
@@ -50,7 +52,13 @@ object LiveFeedReader {
                         i += n.toInt()
                         onField(field, null, sub)
                     }
-                    5 -> skip(4)
+                    5 -> {
+                        // fixed32 (floats such as a position): passed as its raw bits.
+                        skip(4)
+                        val bits = (b[i - 4].toLong() and 0xFF) or ((b[i - 3].toLong() and 0xFF) shl 8) or
+                            ((b[i - 2].toLong() and 0xFF) shl 16) or ((b[i - 1].toLong() and 0xFF) shl 24)
+                        onField(field, bits, null)
+                    }
                     else -> throw FeedError("live feed: not a GTFS Realtime feed")
                 }
             }
@@ -82,16 +90,52 @@ object LiveFeedReader {
         val delays = HashMap<String, TripDelay>()
         val cancelled = HashSet<String>()
         val alerts = ArrayList<LiveAlert>()
+        val vehicles = ArrayList<Vehicle>()
         Reader(bytes).each { f, _, entity ->
             if (f != 2 || entity == null) return@each
             entity.each { ef, _, body ->
                 when {
                     ef == 3 && body != null -> tripUpdate(body, delays, cancelled)
+                    ef == 4 && body != null -> vehicle(body)?.let(vehicles::add)
                     ef == 5 && body != null -> alert(body)?.let(alerts::add)
                 }
             }
         }
-        return LiveFeed(fetchedAt, delays, cancelled, alerts)
+        return LiveFeed(fetchedAt, delays, cancelled, alerts, vehicles)
+    }
+
+    private fun vehicle(r: Reader): Vehicle? {
+        var tripId = ""
+        var routeId = ""
+        var lat: Double? = null
+        var lon: Double? = null
+        var bearing: Float? = null
+        var label = ""
+        var timestamp = 0L
+        r.each { f, v, sub ->
+            when {
+                f == 1 && sub != null -> sub.each { tf, _, x ->
+                    if (tf == 1 && x != null) tripId = x.text()
+                    if (tf == 5 && x != null) routeId = x.text()
+                }
+                f == 2 && sub != null -> sub.each { pf, pv, _ ->
+                    if (pv != null) when (pf) {
+                        1 -> lat = Float.fromBits(pv.toInt()).toDouble()
+                        2 -> lon = Float.fromBits(pv.toInt()).toDouble()
+                        3 -> bearing = Float.fromBits(pv.toInt())
+                    }
+                }
+                f == 5 && v != null -> timestamp = v
+                f == 8 && sub != null -> sub.each { vf, _, x ->
+                    if (vf == 2 && x != null) label = x.text()
+                    if (vf == 1 && x != null && label.isEmpty()) label = x.text()
+                }
+            }
+        }
+        val la = lat ?: return null
+        val lo = lon ?: return null
+        if (la == 0.0 && lo == 0.0) return null
+        return Vehicle(tripId, routeId, la, lo, bearing, label, timestamp)
     }
 
     private fun tripUpdate(r: Reader, delays: MutableMap<String, TripDelay>, cancelled: MutableSet<String>) {
@@ -158,5 +202,5 @@ object LiveFeedReader {
 
     /** Both feeds together. */
     operator fun LiveFeed.plus(o: LiveFeed): LiveFeed =
-        LiveFeed(maxOf(fetchedAt, o.fetchedAt), delays + o.delays, cancelled + o.cancelled, alerts + o.alerts)
+        LiveFeed(maxOf(fetchedAt, o.fetchedAt), delays + o.delays, cancelled + o.cancelled, alerts + o.alerts, vehicles + o.vehicles)
 }

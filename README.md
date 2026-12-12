@@ -133,7 +133,30 @@ free API key of your own:
 The key is kept in the app's private storage on the phone only; it is never in the
 code, the repository or the APK. Live info shows on today's options, refreshes when you
 plan, with **Refresh**, and every two minutes for an hour after planning. The feeds allow
-24 requests a minute and the app makes two per refresh.
+24 requests a minute and the app makes three per refresh (delays, alerts and train
+positions).
+
+With a key, both apps also:
+
+- **Plan around late and cancelled trains**: today's plans use live times, so a late
+  train is moved to when it will really run and a cancelled one is left out. The result
+  note says "with live times" when this happened. New live info plans the trip again.
+- **Show live trains on the map**: a blue dot for your train and grey dots for other
+  trains on the lines of the selected option.
+
+### Platform numbers
+
+Each leg shows the platform where the timetable gives one, for example
+"Westall (platform 1) → Town Hall (platform 3)". Download the timetable again once after
+updating so the platforms are saved.
+
+### Home-screen widget (Kotlin app)
+
+Long-press the home screen, tap **Widgets**, find **Train Planner** and drag **Next
+trains** onto the screen. It shows the next three trains for your first saved trip,
+with live delays when a key is set. Tap ⇄ to flip the direction and ↻ to update it; it
+also updates itself about every 30 minutes. The Rust app can't have a widget, because
+it is a single native screen.
 
 ## 5. The Rust version (`rust/`)
 

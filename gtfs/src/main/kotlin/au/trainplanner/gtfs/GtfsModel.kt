@@ -12,6 +12,8 @@ data class GtfsStop(
     /** 0 = platform or stop, 1 = station, 2 = entrance, 3 = generic node, 4 = boarding area. */
     val locationType: Int,
     val parentStation: String?,
+    /** The platform number shown to riders ("1", "2A"), from platform_code; null if none. */
+    val platformCode: String? = null,
 )
 
 data class GtfsRoute(

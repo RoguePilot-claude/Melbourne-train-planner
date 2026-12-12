@@ -9,11 +9,15 @@ import au.trainplanner.app.BuildConfig
 import au.trainplanner.app.TrainPlannerApp
 import au.trainplanner.app.data.importer.ImportProgress
 import au.trainplanner.app.data.realtime.RealtimeClient
+import au.trainplanner.app.widget.TripWidget
 import au.trainplanner.routing.Favourite
 import au.trainplanner.routing.Favourites
 import au.trainplanner.routing.LiveFeed
 import au.trainplanner.routing.OptionLive
+import au.trainplanner.routing.Vehicle
 import au.trainplanner.routing.live
+import au.trainplanner.routing.liveTrains
+import au.trainplanner.routing.withLive
 import au.trainplanner.routing.JourneyMap
 import au.trainplanner.routing.Planner
 import au.trainplanner.routing.RouteOption
@@ -67,6 +71,14 @@ data class PlannerUiState(
     val liveStatus: String = "",
     val liveKeySet: Boolean = false,
     val liveBusy: Boolean = false,
+    /** The timetable [results] were planned on: the day's, or the day's with live times. */
+    val resultsTimetable: Timetable? = null,
+    /** Whether [results] were planned on live times (late trains moved, cancelled ones out). */
+    val plannedLive: Boolean = false,
+    /** Live trains for the selected option's map: each train, true for the one you ride. */
+    val trains: List<Pair<Vehicle, Boolean>> = emptyList(),
+    /** "Live trains at 10:42: ..." under the map when trains are shown. */
+    val trainsNote: String = "",
 )
 
 private fun clock(t: LocalTime) = "%02d:%02d".format(t.hour, t.minute)
@@ -82,6 +94,10 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
     private val realtime = RealtimeClient()
     private var liveFeed: LiveFeed? = null
     private var liveAtMillis = 0L
+    /** When the live info on hand arrived. */
+    private var liveGotMillis = 0L
+    /** The last trip planned, to plan again on new live info. */
+    private var lastRequest: PlanRequest? = null
     private var plannedAtMillis = 0L
     /** Station names to pick once the day's timetable is loaded (last trip, or a saved one). */
     private var pendingFrom: String? = prefs.getString(LAST_FROM, null)
@@ -145,6 +161,7 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(progress = null) }
                 deps.repository.invalidate()
                 refreshFeed()
+                TripWidget.refreshAll(getApplication())
             } catch (e: Exception) {
                 _state.update { it.copy(error = e.message ?: e.toString()) }
             } finally {
@@ -227,6 +244,7 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
     private fun saveFavourites(list: List<Favourite>) {
         prefs.edit().putString(FAVOURITES, Favourites.encode(list)).apply()
         _state.update { it.copy(favourites = list) }
+        TripWidget.refreshAll(getApplication())
     }
 
     /** Plans a saved trip (or its way back) at the time in the box. */
@@ -279,6 +297,8 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
                 liveKeySet = liveKey().isNotBlank(),
                 liveStatus = "Off. The key was removed from this phone.",
                 live = emptyList(),
+                trains = emptyList(),
+                trainsNote = "",
             )
         }
     }
@@ -293,6 +313,7 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val feed = realtime.fetch(key)
                 liveFeed = feed
+                liveGotMillis = System.currentTimeMillis()
                 val alerts = feed.alerts.count { it.activeAt(feed.fetchedAt) }
                 val today = _state.value.resultsDate?.let { it == LocalDate.now() } ?: true
                 val status = "Live info from ${clock(LocalTime.now())}" + when (alerts) {
@@ -301,7 +322,11 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
                     else -> ", $alerts service alerts on the network."
                 } + if (today) "" else " Live info only shows on today's trips."
                 _state.update { it.copy(liveStatus = status) }
-                applyLive()
+                // Plan today's trip again on the live times, then lay the news over it.
+                val r = lastRequest
+                if (r != null && r.date == LocalDate.now() && _state.value.resultsDate == r.date && _state.value.results.isNotEmpty()) {
+                    runPlan(r, quiet = true)
+                } else applyLive()
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -314,11 +339,27 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun applyLive() {
         val s = _state.value
-        val tt = s.timetable
+        val tt = s.resultsTimetable ?: s.timetable
         val feed = liveFeed
         val rows: List<OptionLive?> = if (tt == null || feed == null || s.resultsDate != LocalDate.now()) emptyList()
-        else withContext(Dispatchers.Default) { s.results.map { r -> r.journey?.live(tt, feed) } }
+        else withContext(Dispatchers.Default) { s.results.map { r -> r.journey?.live(tt, feed, s.plannedLive) } }
         _state.update { if (it.results === s.results) it.copy(live = rows) else it }
+        updateTrains()
+    }
+
+    /** Puts the live trains for the selected option on the map. */
+    private fun updateTrains() = _state.update { s ->
+        val tt = s.resultsTimetable ?: s.timetable
+        val feed = liveFeed
+        val j = s.results.getOrNull(s.selected)?.journey
+        val trains = if (tt == null || feed == null || j == null || s.resultsDate != LocalDate.now()) emptyList()
+        else j.liveTrains(tt, feed)
+        val note = if (trains.isEmpty()) "" else {
+            val at = LocalTime.now().minusSeconds((System.currentTimeMillis() - liveGotMillis).coerceAtLeast(0) / 1000)
+            "Live trains at ${clock(at)}: " + (if (trains.any { it.second }) "the blue dot is your train, " else "") +
+                "grey dots are other trains on these lines."
+        }
+        s.copy(trains = trains, trainsNote = note)
     }
 
     /** Tidies each edit of the leave-time box: digits only, colon added after the hour. */
@@ -350,20 +391,45 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(error = "Type the leave time as four digits, like 0830 for 08:30") }
             return
         }
-        viewModelScope.launch {
-            _state.update { it.copy(busy = "Planning…", error = null) }
-            // The fastest trip, then every place to change that gets there within
-            // REASONABLE_EXTRA_MINUTES of it.
-            val rows = withContext(Dispatchers.Default) { Planner(tt).compare(o.index, d.index, departAfter) }
-            val first = rows.indexOfFirst { it.journey != null }.coerceAtLeast(0)
-            _state.update { it.copy(results = rows, busy = null, selected = first, map = null, resultsDate = s.date, live = emptyList()) }
-            prefs.edit().putString(LAST_FROM, o.name).putString(LAST_TO, d.name).apply()
-            plannedAtMillis = System.currentTimeMillis()
-            showOnMap(first)
-            if (s.date == LocalDate.now() && liveKey().isNotBlank()) {
-                if (System.currentTimeMillis() - liveAtMillis >= 60_000) refreshLive() else applyLive()
-            }
+        viewModelScope.launch { runPlan(PlanRequest(tt, o.index, d.index, departAfter, s.date), quiet = false) }
+    }
+
+    /**
+     * Plans [r]: on today's live times when live info arrived in the last few minutes, else on
+     * the timetable. [quiet] is a re-plan on new live info: it keeps the option shown and
+     * doesn't fetch live info again.
+     */
+    private suspend fun runPlan(r: PlanRequest, quiet: Boolean) {
+        if (!quiet) _state.update { it.copy(busy = "Planning…", error = null) }
+        val feed = liveFeed
+        val fresh = r.date == LocalDate.now() && feed != null && System.currentTimeMillis() - liveGotMillis < LIVE_PLAN_MS
+        // The fastest trip, then every place to change that gets there within
+        // REASONABLE_EXTRA_MINUTES of it.
+        val (ptt, rows) = withContext(Dispatchers.Default) {
+            val ptt = if (fresh) r.tt.withLive(feed!!) else r.tt
+            ptt to Planner(ptt).compare(r.from, r.to, r.departAfter)
         }
+        if (quiet && (_state.value.timetable !== r.tt || _state.value.resultsDate != r.date)) return
+        val first = rows.indexOfFirst { it.journey != null }.coerceAtLeast(0)
+        val old = _state.value
+        val keep = quiet && old.results.size == rows.size && old.selected < rows.size
+        _state.update {
+            it.copy(
+                results = rows, busy = if (quiet) it.busy else null, selected = if (keep) it.selected else first,
+                map = if (keep) it.map else null, resultsDate = r.date, live = emptyList(),
+                resultsTimetable = ptt, plannedLive = ptt !== r.tt,
+            )
+        }
+        lastRequest = r
+        if (!quiet) {
+            val st = r.tt.stations
+            prefs.edit().putString(LAST_FROM, st[r.from].name).putString(LAST_TO, st[r.to].name).apply()
+            plannedAtMillis = System.currentTimeMillis()
+        }
+        showOnMap(_state.value.selected)
+        if (!quiet && r.date == LocalDate.now() && liveKey().isNotBlank() &&
+            System.currentTimeMillis() - liveAtMillis >= 60_000
+        ) refreshLive() else applyLive()
     }
 
     /** Draws option [index] of the results on the map. */
@@ -371,13 +437,14 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
         if (index == _state.value.selected && _state.value.map != null) return
         _state.update { it.copy(selected = index) }
         showOnMap(index)
+        updateTrains()
     }
 
     private var mapJob: Job? = null
 
     private fun showOnMap(index: Int) {
         val s = _state.value
-        val tt = s.timetable ?: return
+        val tt = s.resultsTimetable ?: s.timetable ?: return
         val journey = s.results.getOrNull(index)?.journey
         mapJob?.cancel()
         mapJob = viewModelScope.launch {
@@ -397,8 +464,13 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
         const val DAY = 24 * 3600
         const val LIVE_EVERY_MS = 120_000L
         const val LIVE_FOR_MS = 60 * 60_000L
+        /** Live delays older than this aren't used to plan. */
+        const val LIVE_PLAN_MS = 10 * 60_000L
     }
 }
+
+/** One planning request: the day's timetable, the stations, the leave time and the day. */
+internal class PlanRequest(val tt: Timetable, val from: Int, val to: Int, val departAfter: Int, val date: LocalDate)
 
 private fun named(stations: List<Station>, name: String): Station? {
     val n = Timetable.normaliseName(name)

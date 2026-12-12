@@ -2,7 +2,7 @@
 //! feeds, and what they mean for a planned trip. The feeds are Protocol Buffers; the few
 //! fields used here are read by a small decoder, so the core needs no extra crates.
 
-use crate::timetable::{Journey, Leg, Timetable};
+use crate::timetable::{Connection, Journey, Leg, Timetable};
 use crate::{clock, Seconds};
 use std::collections::{HashMap, HashSet};
 
@@ -11,6 +11,8 @@ pub const TRIP_UPDATES_URL: &str =
     "https://api.opendata.transport.vic.gov.au/opendata/public-transport/gtfs/realtime/v1/metro/trip-updates";
 pub const SERVICE_ALERTS_URL: &str =
     "https://api.opendata.transport.vic.gov.au/opendata/public-transport/gtfs/realtime/v1/metro/service-alerts";
+pub const VEHICLE_POSITIONS_URL: &str =
+    "https://api.opendata.transport.vic.gov.au/opendata/public-transport/gtfs/realtime/v1/metro/vehicle-positions";
 /// The portal's page names the header KeyID and its OpenAPI files name the second, so both are sent.
 pub const KEY_HEADERS: [&str; 2] = ["KeyID", "Ocp-Apim-Subscription-Key"];
 
@@ -48,6 +50,22 @@ pub struct LiveFeed {
     pub delays: HashMap<String, TripDelay>,
     pub cancelled: HashSet<String>,
     pub alerts: Vec<LiveAlert>,
+    pub vehicles: Vec<Vehicle>,
+}
+
+/// Where a train is now, from the Vehicle Positions feed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Vehicle {
+    pub trip_id: String,
+    pub route_id: String,
+    pub lat: f64,
+    pub lon: f64,
+    /// Degrees clockwise from north, if given.
+    pub bearing: Option<f32>,
+    /// The train's own label, such as its car numbers, if given.
+    pub label: String,
+    /// When the position was taken (epoch seconds), 0 if not given.
+    pub timestamp: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -90,13 +108,94 @@ fn leg(note: &str, level: LiveLevel) -> LegLive {
     LegLive { note: note.to_string(), level }
 }
 
+/// One trip's delays by station, and its first delay.
+type StationDelays = (HashMap<u32, i32>, Option<i32>);
+
+/// The timetable with the live feed applied: cancelled trains taken out and every hop of a
+/// late train moved by its delay, so the planner routes around them. A delay holds from the
+/// stop it was given for until the next one given; a train doesn't leave before its timetable
+/// time, and a hop never leaves before the one before it arrives. None when the feed has no
+/// delays or cancellations, so the timetable itself can be used.
+pub fn with_live(tt: &Timetable, feed: &LiveFeed) -> Option<Timetable> {
+    if feed.delays.is_empty() && feed.cancelled.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(tt.connections.len());
+    for (t, trip) in tt.trips.iter().enumerate() {
+        let ids = realtime_trip_ids(&trip.gtfs_id);
+        // Station to delay, and the first delay, for each part of the train.
+        let at_station: Vec<Option<StationDelays>> = ids
+            .iter()
+            .map(|id| {
+                feed.delays.get(*id).map(|d| {
+                    let m = d.by_stop.iter().filter_map(|(s, &v)| tt.stop_station.get(s).map(|&st| (st, v))).collect();
+                    (m, d.next)
+                })
+            })
+            .collect();
+        let mut current: Option<i32> = None;
+        let mut last_arrival = Seconds::MIN;
+        let mut part_seen = usize::MAX;
+        for &ci in &tt.trip_connections[t] {
+            let c = tt.connections[ci as usize];
+            let part = trip.parts.iter().rposition(|p| p.0 <= c.departure).unwrap_or(0).min(ids.len() - 1);
+            if feed.cancelled.contains(ids[part]) {
+                continue;
+            }
+            let info = at_station[part].as_ref();
+            if part != part_seen {
+                part_seen = part;
+                current = info.and_then(|i| i.1);
+            }
+            if let Some(&d) = info.and_then(|i| i.0.get(&c.from)) {
+                current = Some(d);
+            }
+            let dep = (c.departure + current.unwrap_or(0).max(0)).max(last_arrival);
+            let at_to = info.and_then(|i| i.0.get(&c.to)).copied();
+            let arr = (c.arrival + at_to.or(current).unwrap_or(0)).max(dep);
+            if at_to.is_some() {
+                current = at_to;
+            }
+            last_arrival = arr;
+            out.push(Connection { departure: dep, arrival: arr, ..c });
+        }
+    }
+    let footpaths: Vec<(u32, u32, Seconds)> = tt
+        .footpaths_from
+        .iter()
+        .enumerate()
+        .flat_map(|(a, fs)| fs.iter().map(move |f| (a as u32, f.to, f.seconds)))
+        .collect();
+    let mut live = Timetable::new(
+        tt.stations.clone(),
+        tt.trips.clone(),
+        tt.lines.clone(),
+        out,
+        &footpaths,
+        Some(tt.min_change.clone()),
+    );
+    live.line_colors = tt.line_colors.clone();
+    live.stop_station = tt.stop_station.clone();
+    live.route_line = tt.route_line.clone();
+    live.platform_names = tt.platform_names.clone();
+    Some(live)
+}
+
 /// Applies the live feed to a journey: each train's delay where you board and get off,
 /// cancelled trains, changes the delays make you miss, and alerts about its lines and stations.
 pub fn journey_live(j: &Journey, tt: &Timetable, feed: &LiveFeed) -> OptionLive {
+    journey_live_on(j, tt, feed, false)
+}
+
+/// [journey_live] for a journey planned on [with_live] times (`times_are_live`): its times
+/// already include the delays, so they aren't added again, and the planner has already left
+/// out changes that no longer work.
+pub fn journey_live_on(j: &Journey, tt: &Timetable, feed: &LiveFeed, times_are_live: bool) -> OptionLive {
     let mut legs = Vec::new();
     let (mut cancelled, mut missed, mut known) = (false, false, false);
     let mut ready_at: Option<Seconds> = None;
     let mut had_ride = false;
+    let mut last_arr_delay: Option<i32> = None;
     let mut lines: HashSet<u16> = HashSet::new();
     let mut stations: HashSet<u32> = HashSet::new();
 
@@ -122,9 +221,9 @@ pub fn journey_live(j: &Journey, tt: &Timetable, feed: &LiveFeed) -> OptionLive 
                 let is_cancelled = ids.iter().any(|id| feed.cancelled.contains(*id));
                 let dep = delay_at(&ids, part, from);
                 let arr = delay_at(&ids, arr_part, to).or(dep);
-                let departs = start + dep.unwrap_or(0).max(0);
+                let departs = start + if times_are_live { 0 } else { dep.unwrap_or(0).max(0) };
                 let change = if i > 0 && j.legs[i - 1].is_ride() { tt.min_change[from as usize] } else { 0 };
-                let miss = !is_cancelled && had_ride && ready_at.is_some_and(|r| r + change > departs);
+                let miss = !times_are_live && !is_cancelled && had_ride && ready_at.is_some_and(|r| r + change > departs);
                 legs.push(match dep {
                     _ if is_cancelled => leg("Cancelled", LiveLevel::Problem),
                     _ if miss => leg("You may miss this one: the train before is running late", LiveLevel::Problem),
@@ -136,7 +235,8 @@ pub fn journey_live(j: &Journey, tt: &Timetable, feed: &LiveFeed) -> OptionLive 
                 known |= is_cancelled || dep.is_some();
                 cancelled |= is_cancelled;
                 missed |= miss;
-                ready_at = Some(end + arr.unwrap_or(0));
+                ready_at = Some(end + if times_are_live { 0 } else { arr.unwrap_or(0) });
+                last_arr_delay = arr;
                 had_ride = true;
             }
         }
@@ -157,7 +257,11 @@ pub fn journey_live(j: &Journey, tt: &Timetable, feed: &LiveFeed) -> OptionLive 
     };
 
     let live_arrival = if known { ready_at } else { None };
-    let late = live_arrival.map(|a| a - j.arrival()).unwrap_or(0);
+    let late = if times_are_live {
+        last_arr_delay.unwrap_or(0)
+    } else {
+        live_arrival.map(|a| a - j.arrival()).unwrap_or(0)
+    };
     let level = if cancelled || missed {
         LiveLevel::Problem
     } else if late >= 60 || !alerts.is_empty() {
@@ -185,6 +289,31 @@ pub fn journey_live(j: &Journey, tt: &Timetable, feed: &LiveFeed) -> OptionLive 
     OptionLive { legs, summary: parts.join(". "), level, cancelled, missed_change: missed, live_arrival, alerts }
 }
 
+/// Live train positions for a journey's map: (train, true for a train you ride on). Other
+/// trains are those on the lines the journey uses.
+pub fn trains_for<'a>(j: &Journey, tt: &Timetable, feed: &'a LiveFeed) -> Vec<(&'a Vehicle, bool)> {
+    let mut own: HashSet<&str> = HashSet::new();
+    let mut lines: HashSet<u16> = HashSet::new();
+    for l in j.rides() {
+        if let Leg::Ride { trip, .. } = *l {
+            own.extend(realtime_trip_ids(&tt.trips[trip as usize].gtfs_id));
+            lines.extend(tt.ride_segments(l).iter().map(|s| s.0));
+        }
+    }
+    feed.vehicles
+        .iter()
+        .filter_map(|v| {
+            if own.contains(v.trip_id.as_str()) {
+                Some((v, true))
+            } else if tt.route_line.get(&v.route_id).is_some_and(|l| lines.contains(l)) {
+                Some((v, false))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 // ---- Protocol Buffers: just enough of gtfs-realtime.proto ----
 
 struct Reader<'a> {
@@ -195,6 +324,8 @@ struct Reader<'a> {
 enum Field<'a> {
     Varint(u64),
     Bytes(&'a [u8]),
+    /// A fixed32 value (floats such as a position), as its raw bits.
+    Fixed32(u32),
     Other,
 }
 
@@ -240,8 +371,8 @@ impl<'a> Reader<'a> {
                 Field::Bytes(self.take(n)?)
             }
             5 => {
-                self.take(4)?;
-                Field::Other
+                let b = self.take(4)?;
+                Field::Fixed32(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
             }
             _ => return Err("live feed: not a GTFS Realtime feed".into()),
         };
@@ -375,7 +506,62 @@ fn alert(b: &[u8]) -> Result<LiveAlert, String> {
     Ok(a)
 }
 
-/// Reads one GTFS Realtime feed (trip updates, alerts or both) into `feed`.
+/// VehiclePosition: the trip, where the train is, and its label. None without a position.
+fn vehicle(b: &[u8]) -> Result<Option<Vehicle>, String> {
+    let mut v = Vehicle::default();
+    let (mut lat, mut lon) = (None, None);
+    let mut r = Reader::new(b);
+    while let Some((f, x)) = r.next()? {
+        match (f, x) {
+            (1, Field::Bytes(trip)) => {
+                let mut tr = Reader::new(trip);
+                while let Some((tf, tx)) = tr.next()? {
+                    match (tf, tx) {
+                        (1, Field::Bytes(t)) => v.trip_id = text(t),
+                        (5, Field::Bytes(t)) => v.route_id = text(t),
+                        _ => {}
+                    }
+                }
+            }
+            (2, Field::Bytes(pos)) => {
+                let mut pr = Reader::new(pos);
+                while let Some((pf, px)) = pr.next()? {
+                    if let Field::Fixed32(bits) = px {
+                        let x = f32::from_bits(bits);
+                        match pf {
+                            1 => lat = Some(f64::from(x)),
+                            2 => lon = Some(f64::from(x)),
+                            3 => v.bearing = Some(x),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            (5, Field::Varint(t)) => v.timestamp = t,
+            (8, Field::Bytes(desc)) => {
+                let mut dr = Reader::new(desc);
+                while let Some((df, dx)) = dr.next()? {
+                    match (df, dx) {
+                        (2, Field::Bytes(t)) => v.label = text(t),
+                        (1, Field::Bytes(t)) if v.label.is_empty() => v.label = text(t),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    match (lat, lon) {
+        (Some(a), Some(o)) if a != 0.0 || o != 0.0 => {
+            v.lat = a;
+            v.lon = o;
+            Ok(Some(v))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Reads one GTFS Realtime feed (trip updates, alerts, vehicle positions or all) into `feed`.
 pub fn read_feed(bytes: &[u8], feed: &mut LiveFeed) -> Result<(), String> {
     let mut r = Reader::new(bytes);
     while let Some((f, v)) = r.next()? {
@@ -384,6 +570,11 @@ pub fn read_feed(bytes: &[u8], feed: &mut LiveFeed) -> Result<(), String> {
         while let Some((f, v)) = er.next()? {
             match (f, v) {
                 (3, Field::Bytes(tu)) => trip_update(tu, feed)?,
+                (4, Field::Bytes(vp)) => {
+                    if let Some(v) = vehicle(vp)? {
+                        feed.vehicles.push(v);
+                    }
+                }
                 (5, Field::Bytes(al)) => {
                     let a = alert(al)?;
                     if !a.header.is_empty() {
@@ -452,8 +643,8 @@ pub(crate) mod tests {
             TripInfo { gtfs_id: "ufd1".into(), line: 1, headsign: "Upfield".into(), parts: vec![] },
         ];
         let conns = vec![
-            Connection { from: 0, to: 1, departure: hm(8, 0), arrival: hm(8, 30), trip: 0, line: 0 },
-            Connection { from: 2, to: 3, departure: hm(8, 40), arrival: hm(9, 10), trip: 1, line: 1 },
+            Connection { from: 0, to: 1, departure: hm(8, 0), arrival: hm(8, 30), trip: 0, line: 0, platforms: [0, 0] },
+            Connection { from: 2, to: 3, departure: hm(8, 40), arrival: hm(9, 10), trip: 1, line: 1, platforms: [0, 0] },
         ];
         let mut tt = Timetable::new(stations, trips, lines, conns, &[(1, 2, 240)], None);
         tt.stop_station =
@@ -591,5 +782,86 @@ pub(crate) mod tests {
         assert!(a.route_ids.contains("r-ufd") && a.stop_ids.contains("FSS"));
         assert_eq!((a.start, a.end), (100, 200));
         assert!(read_feed(&[0x0A, 0x05, 1], &mut f).is_err(), "cut off feed");
+    }
+
+    #[test]
+    fn live_times_move_late_trains_and_drop_cancelled_ones() {
+        let (base, _) = network(false);
+        // A second Upfield train at 08:50, so a late Cranbourne train still has a way on.
+        let mut trips = base.trips.clone();
+        trips.push(TripInfo { gtfs_id: "ufd2".into(), line: 1, headsign: "Upfield".into(), parts: vec![] });
+        let mut conns = base.connections.clone();
+        conns[0].platforms = [1, 2];
+        conns.push(Connection { from: 2, to: 3, departure: hm(8, 50), arrival: hm(9, 20), trip: 2, line: 1, platforms: [0, 0] });
+        let mut tt = Timetable::new(base.stations.clone(), trips, base.lines.clone(), conns, &[(1, 2, 240)], None);
+        tt.stop_station = base.stop_station.clone();
+        tt.platform_names = vec![String::new(), "1".into(), "3".into()];
+        let fastest = |t: &Timetable| crate::planner::Planner::new(t).fastest(0, 3, hm(7, 55)).unwrap();
+        assert_eq!(fastest(&tt).arrival(), hm(9, 10));
+
+        // Cranbourne train 8 min late: the 08:40 can't be made, so the planner takes the 08:50.
+        let late = delays(&[("cbe1", 480)]);
+        let live = with_live(&tt, &late).unwrap();
+        let j = fastest(&live);
+        assert_eq!(j.arrival(), hm(9, 20));
+        assert_eq!((j.legs[0].start(), j.legs[0].end()), (hm(8, 8), hm(8, 38)));
+        assert_eq!(live.platforms(&j.legs[0]), (Some("1"), Some("3")));
+        let l = journey_live_on(&j, &live, &late, true);
+        assert!(!l.missed_change);
+        assert_eq!(l.live_arrival, Some(hm(9, 20)));
+        assert_eq!(l.legs[0].note, "Running about 8 min late");
+
+        // The 08:40 cancelled instead: gone from the live timetable.
+        let mut gone = LiveFeed::default();
+        gone.cancelled.insert("ufd1".into());
+        let g = with_live(&tt, &gone).unwrap();
+        assert_eq!(g.connections.len(), 2);
+        assert_eq!(fastest(&g).arrival(), hm(9, 20));
+
+        // A delay given at one stop holds from there; a train running early doesn't leave early.
+        let mut f = LiveFeed::default();
+        f.delays.insert("ufd1".into(), TripDelay { by_stop: [("UFD".to_string(), 300)].into_iter().collect(), next: Some(-120) });
+        let e = with_live(&tt, &f).unwrap();
+        let c = e.connections.iter().find(|c| c.trip == 1).unwrap();
+        assert_eq!((c.departure, c.arrival), (hm(8, 40), hm(9, 15)));
+
+        assert!(with_live(&tt, &LiveFeed::default()).is_none());
+    }
+
+    #[test]
+    fn reads_train_positions() {
+        let f32f = |field: u64, v: f32| {
+            let mut o = Vec::new();
+            varint((field << 3) | 5, &mut o);
+            o.extend_from_slice(&v.to_bits().to_le_bytes());
+            o
+        };
+        let v1 = msg(
+            4,
+            &cat(&[
+                msg(1, &cat(&[s(1, "ufd1"), s(5, "r-ufd")])),
+                msg(2, &cat(&[f32f(1, -37.75), f32f(2, 144.95), f32f(3, 180.0)])),
+                int(5, 1_700_000_000),
+                msg(8, &cat(&[s(1, "veh9"), s(2, "123M-456M")])),
+            ]),
+        );
+        let no_position = msg(4, &msg(1, &s(1, "x")));
+        let body = cat(&[msg(2, &cat(&[s(1, "e1"), v1])), msg(2, &no_position)]);
+        let mut f = LiveFeed::default();
+        read_feed(&body, &mut f).unwrap();
+        assert_eq!(f.vehicles.len(), 1);
+        let v = &f.vehicles[0];
+        assert_eq!((v.trip_id.as_str(), v.route_id.as_str(), v.label.as_str()), ("ufd1", "r-ufd", "123M-456M"));
+        assert!((v.lat + 37.75).abs() < 1e-5 && (v.lon - 144.95).abs() < 1e-4);
+        assert_eq!((v.bearing, v.timestamp), (Some(180.0), 1_700_000_000));
+
+        // On the map of a Westall to Upfield trip: the Upfield train is yours, other
+        // Upfield-line trains are shown too, trains on other lines aren't.
+        let (tt, j) = network(false);
+        let mut feed = LiveFeed::default();
+        let at = |trip: &str, route: &str| Vehicle { trip_id: trip.into(), route_id: route.into(), lat: -37.8, lon: 145.0, ..Default::default() };
+        feed.vehicles = vec![at("ufd1", "r-ufd"), at("ufd7", "r-ufd"), at("sun3", "r-sun"), at("cbe1", "")];
+        let shown: Vec<(&str, bool)> = trains_for(&j, &tt, &feed).into_iter().map(|(v, own)| (v.trip_id.as_str(), own)).collect();
+        assert_eq!(shown, vec![("ufd1", true), ("ufd7", false), ("cbe1", true)]);
     }
 }

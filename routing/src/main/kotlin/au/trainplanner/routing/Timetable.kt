@@ -32,6 +32,9 @@ data class Connection(
      * hops name the new line. Null means [TripInfo.lineName].
      */
     val line: String? = null,
+    /** Platform numbers where this hop leaves and arrives, when the timetable gives them. */
+    val fromPlatform: String? = null,
+    val toPlatform: String? = null,
 )
 
 /** A trip, with the line name shown to the user (for example "Upfield" or "Pakenham"). */
@@ -171,6 +174,18 @@ class Timetable(
             if (out.lastOrNull()?.first != line) out.add(line to c.from)
         }
         return out.ifEmpty { listOf(trips[ride.trip].lineName to ride.from) }
+    }
+
+    /** The platforms a ride leaves from and arrives at, where the timetable gives them. */
+    fun platforms(ride: Leg.Ride): Pair<String?, String?> {
+        var from: String? = null
+        var to: String? = null
+        for (ci in tripConnections[ride.trip]) {
+            val c = connections[ci]
+            if (c.from == ride.from && c.departure == ride.start) from = c.fromPlatform
+            if (c.to == ride.to && c.arrival == ride.end) to = c.toPlatform
+        }
+        return from to to
     }
 
     fun tripsServing(station: Int): Set<Int> {

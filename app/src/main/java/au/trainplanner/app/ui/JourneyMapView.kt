@@ -83,6 +83,7 @@ import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
+import au.trainplanner.routing.Vehicle
 
 /**
  * Map tiles: OpenFreeMap (openfreemap.org), free OpenStreetMap vector tiles with no API key,
@@ -108,6 +109,8 @@ fun JourneyMapPane(
     title: String,
     subtitle: String,
     map: JourneyMap?,
+    trains: List<Pair<Vehicle, Boolean>>,
+    trainsNote: String,
     canPrev: Boolean,
     canNext: Boolean,
     onPrev: () -> Unit,
@@ -123,13 +126,16 @@ fun JourneyMapPane(
             }
             TextButton(onClick = onNext, enabled = canNext) { Text("›", style = MaterialTheme.typography.titleLarge) }
         }
+        if (trainsNote.isNotEmpty() && map != null && !map.isEmpty) {
+            Text(trainsNote, style = MaterialTheme.typography.bodySmall, color = Color(TRAIN_BLUE))
+        }
         if (map == null || map.isEmpty) {
             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                 Text(if (map == null) "Loading the map…" else "No positions for these stations in the timetable.")
             }
         } else {
             Box(Modifier.fillMaxWidth().weight(1f)) {
-                JourneyMapView(map, Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)))
+                JourneyMapView(map, trains, Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)))
                 Surface(
                     Modifier.align(Alignment.TopStart).padding(8.dp),
                     shape = RoundedCornerShape(8.dp),
@@ -159,7 +165,7 @@ private fun MapLegend(map: JourneyMap) {
 
 @SuppressLint("ClickableViewAccessibility")
 @Composable
-private fun JourneyMapView(journey: JourneyMap, modifier: Modifier) {
+private fun JourneyMapView(journey: JourneyMap, trains: List<Pair<Vehicle, Boolean>>, modifier: Modifier) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val mapView = remember {
@@ -228,7 +234,40 @@ private fun JourneyMapView(journey: JourneyMap, modifier: Modifier) {
         m.moveCamera(CameraUpdateFactory.newLatLngBounds(bounds, side, topBottom, side, topBottom))
     }
 
+    // Live trains on top, redrawn as new positions come in, without moving the camera.
+    LaunchedEffect(trains, style) {
+        val s = style ?: return@LaunchedEffect
+        drawTrains(s, trains)
+    }
+
     AndroidView(factory = { mapView }, modifier = modifier)
+}
+
+private const val TRAINS = "live-trains"
+private const val TRAIN_BLUE = 0xFF1565C0
+
+/** Your train as a blue dot, other trains on the same lines as small grey ones. */
+private fun drawTrains(style: Style, trains: List<Pair<Vehicle, Boolean>>) {
+    // Other trains first, so yours is drawn on top.
+    val data = FeatureCollection.fromFeatures(
+        trains.sortedBy { it.second }.map { (v, own) ->
+            Feature.fromGeometry(Point.fromLngLat(v.lon, v.lat)).also { it.addStringProperty("kind", if (own) "own" else "other") }
+        },
+    )
+    val existing = style.getSourceAs<GeoJsonSource>(TRAINS)
+    if (existing != null) {
+        existing.setGeoJson(data)
+        return
+    }
+    style.addSource(GeoJsonSource(TRAINS, data))
+    style.addLayer(
+        CircleLayer(TRAINS, TRAINS).withProperties(
+            circleRadius(match(get("kind"), literal(4.5f), stop("own", 7f))),
+            circleColor(match(get("kind"), literal("#5F6368"), stop("own", colorHex(TRAIN_BLUE.toInt())))),
+            circleStrokeColor("#FFFFFF"),
+            circleStrokeWidth(match(get("kind"), literal(1f), stop("own", 2.5f))),
+        ),
+    )
 }
 
 private fun colorHex(argb: Int) = "#%06X".format(argb and 0xFFFFFF)

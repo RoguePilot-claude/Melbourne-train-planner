@@ -75,6 +75,7 @@ class GtfsReader(
                         lon = r["stop_lon"].toDoubleOrNull(),
                         locationType = r.int("location_type") ?: 0,
                         parentStation = r.opt("parent_station"),
+                        platformCode = r.opt("platform_code"),
                     ),
                 )
             }

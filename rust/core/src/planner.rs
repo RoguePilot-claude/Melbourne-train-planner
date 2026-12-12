@@ -256,6 +256,7 @@ mod tests {
                     arrival: start + w[1].1 * 60,
                     trip: t,
                     line: l,
+                    platforms: [0, 0],
                 });
             }
         }
@@ -475,8 +476,8 @@ mod tests {
         let lines = vec!["Cranbourne".to_string(), "Sunbury".to_string()];
         let trips = vec![TripInfo { gtfs_id: "C+S".into(), line: 0, headsign: "Sunbury".into(), parts: vec![] }];
         let conns = vec![
-            Connection { from: 0, to: 1, departure: hm(8, 0), arrival: hm(8, 30), trip: 0, line: 0 },
-            Connection { from: 1, to: 2, departure: hm(8, 31), arrival: hm(8, 37), trip: 0, line: 1 },
+            Connection { from: 0, to: 1, departure: hm(8, 0), arrival: hm(8, 30), trip: 0, line: 0, platforms: [0, 0] },
+            Connection { from: 1, to: 2, departure: hm(8, 31), arrival: hm(8, 37), trip: 0, line: 1, platforms: [0, 0] },
         ];
         let tt = Timetable::new(stations, trips, lines, conns, &[], None);
         let j = Planner::new(&tt).fastest(0, 2, hm(7, 55)).unwrap();
@@ -496,9 +497,9 @@ mod tests {
             TripInfo { gtfs_id: "t2".into(), line: 1, headsign: "C".into(), parts: vec![] },
         ];
         let conns = vec![
-            Connection { from: 0, to: 1, departure: hm(8, 0), arrival: hm(8, 10), trip: 0, line: 0 },
-            Connection { from: 1, to: 2, departure: hm(8, 11), arrival: hm(8, 20), trip: 1, line: 1 },
-            Connection { from: 1, to: 2, departure: hm(8, 20), arrival: hm(8, 29), trip: 2, line: 1 },
+            Connection { from: 0, to: 1, departure: hm(8, 0), arrival: hm(8, 10), trip: 0, line: 0, platforms: [0, 0] },
+            Connection { from: 1, to: 2, departure: hm(8, 11), arrival: hm(8, 20), trip: 1, line: 1, platforms: [0, 0] },
+            Connection { from: 1, to: 2, departure: hm(8, 20), arrival: hm(8, 29), trip: 2, line: 1, platforms: [0, 0] },
         ];
         let tt = Timetable::new(stations, trips, lines, conns, &[], None);
         let j = Planner::new(&tt).fastest(0, 2, hm(7, 59)).unwrap();

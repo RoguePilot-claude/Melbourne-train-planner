@@ -181,4 +181,95 @@ class LiveTest {
         }
         kotlin.test.assertFailsWith<LiveFeedReader.FeedError> { LiveFeedReader.read(byteArrayOf(0x0A, 0x05, 1)) }
     }
+
+    @Test
+    fun `live times move late trains and drop cancelled ones so the planner routes around them`() {
+        // A second Upfield train at 08:50, so a late Cranbourne train still has a way on.
+        val stations = listOf(
+            Station(0, "WTL", "Westall"), Station(1, "THL", "Town Hall"),
+            Station(2, "FSS", "Flinders Street"), Station(3, "UFD", "Upfield"),
+        )
+        val trips = listOf(
+            TripInfo(0, "cbe1", "Cranbourne", "Town Hall"),
+            TripInfo(1, "ufd1", "Upfield", "Upfield"),
+            TripInfo(2, "ufd2", "Upfield", "Upfield"),
+        )
+        val conns = listOf(
+            Connection(0, 1, hm(8, 0), hm(8, 30), 0, fromPlatform = "1", toPlatform = "3"),
+            Connection(2, 3, hm(8, 40), hm(9, 10), 1),
+            Connection(2, 3, hm(8, 50), hm(9, 20), 2),
+        )
+        val tt = Timetable(stations, trips, conns, listOf(Footpath(1, 2, 240))).apply {
+            stopStation = mapOf("WTL" to 0, "THL" to 1, "FSS" to 2, "UFD" to 3)
+        }
+        // On time: the 08:40 Upfield train.
+        assertEquals(hm(9, 10), Planner(tt).fastest(0, 3, hm(7, 55))!!.arrival)
+
+        // Cranbourne train 8 min late: the 08:40 can't be made, so the planner takes the 08:50.
+        val late = LiveFeed(0, delays = mapOf("cbe1" to TripDelay(next = 480)))
+        val liveTt = tt.withLive(late)
+        val j = Planner(liveTt).fastest(0, 3, hm(7, 55))!!
+        assertEquals(hm(9, 20), j.arrival)
+        val first = j.legs.first() as Leg.Ride
+        assertEquals(hm(8, 8), first.start)
+        assertEquals(hm(8, 38), first.end)
+        assertEquals("1" to "3", liveTt.platforms(first))
+        // Planned on live times: nothing is missed and the delay isn't added twice.
+        val live = j.live(liveTt, late, timesAreLive = true)
+        assertFalse(live.missedChange)
+        assertEquals(hm(9, 20), live.liveArrival)
+        assertEquals("Running about 8 min late", live.legs[0].note)
+
+        // The 08:40 cancelled instead: it's gone from the live timetable.
+        val gone = tt.withLive(LiveFeed(0, cancelled = setOf("ufd1")))
+        assertEquals(2, gone.connections.size)
+        assertEquals(hm(9, 20), Planner(gone).fastest(0, 3, hm(7, 55))!!.arrival)
+
+        // A delay given at one stop holds from there on; an early running train doesn't leave early.
+        val early = tt.withLive(LiveFeed(0, delays = mapOf("ufd1" to TripDelay(byStop = mapOf("UFD" to 300), next = -120))))
+        val c = early.connections.first { it.trip == 1 }
+        assertEquals(hm(8, 40), c.departure)
+        assertEquals(hm(9, 15), c.arrival)
+
+        // No live delays: the same timetable back.
+        assertTrue(tt.withLive(LiveFeed(0)) === tt)
+    }
+
+    @Test
+    fun `reads train positions from the vehicle feed`() {
+        fun f32(field: Int, v: Float): ByteArray {
+            val bits = v.toRawBits()
+            return varint(((field shl 3) or 5).toLong()) +
+                byteArrayOf(bits.toByte(), (bits shr 8).toByte(), (bits shr 16).toByte(), (bits shr 24).toByte())
+        }
+        val v1 = msg(
+            4,
+            msg(1, s(1, "ufd1"), s(5, "r-ufd")),
+            msg(2, f32(1, -37.75f), f32(2, 144.95f), f32(3, 180f)),
+            int(5, 1_700_000_000),
+            msg(8, s(1, "veh9"), s(2, "123M-456M")),
+        )
+        val noPosition = msg(4, msg(1, s(1, "x")))
+        val body = msg(2, s(1, "e1"), v1) + msg(2, noPosition)
+        val f = LiveFeedReader.read(body, fetchedAt = 5)
+        assertEquals(1, f.vehicles.size)
+        val v = f.vehicles[0]
+        assertEquals("ufd1", v.tripId)
+        assertEquals("r-ufd", v.routeId)
+        assertEquals(-37.75, v.lat, 1e-5)
+        assertEquals(144.95, v.lon, 1e-4)
+        assertEquals(180f, v.bearing)
+        assertEquals("123M-456M", v.label)
+        assertEquals(1_700_000_000, v.timestamp)
+        with(LiveFeedReader) { assertEquals(2, (f + f).vehicles.size) }
+
+        // On the map of the Westall to Upfield trip: the Upfield train is yours, other Upfield
+        // line trains show too, trains on other lines don't.
+        fun at(trip: String, route: String) = Vehicle(trip, route, -37.8, 145.0)
+        val feed = LiveFeed(0, vehicles = listOf(at("ufd1", "r-ufd"), at("ufd7", "r-ufd"), at("sun3", "r-sun"), at("cbe1", "")))
+        assertEquals(
+            listOf("ufd1" to true, "ufd7" to false, "cbe1" to true),
+            journey.liveTrains(timetable(), feed).map { (v, own) -> v.tripId to own },
+        )
+    }
 }

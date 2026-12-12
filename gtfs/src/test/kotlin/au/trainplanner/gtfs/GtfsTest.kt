@@ -20,19 +20,19 @@ class GtfsTest {
     private val friday = LocalDate.of(2026, 12, 11)
 
     private val stops = """
-        stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station
-        P_UPF,Upfield Railway Station (Upfield),-37.66,144.94,1,
-        UPF1,Upfield Railway Station (Upfield),-37.66,144.94,0,P_UPF
-        P_MCE,Melbourne Central Railway Station (Melbourne City),-37.81,144.96,1,
-        MCE1,Melbourne Central Railway Station (Melbourne City),-37.81,144.96,0,P_MCE
-        P_FSS,Flinders Street Railway Station (Melbourne City),-37.82,144.97,1,
-        FSS4,Flinders Street Railway Station (Melbourne City),-37.82,144.97,0,P_FSS
-        P_SLB,State Library Station (Melbourne City),-37.81,144.96,1,
-        SLB1,State Library Station (Melbourne City),-37.81,144.96,0,P_SLB
-        P_THL,Town Hall Station (Melbourne City),-37.81,144.97,1,
-        THL1,Town Hall Station (Melbourne City),-37.81,144.97,0,P_THL
-        P_WTL,Westall Railway Station (Clayton South),-37.94,145.14,1,
-        WTL1,Westall Railway Station (Clayton South),-37.94,145.14,0,P_WTL
+        stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station,platform_code
+        P_UPF,Upfield Railway Station (Upfield),-37.66,144.94,1,,
+        UPF1,Upfield Railway Station (Upfield),-37.66,144.94,0,P_UPF,1
+        P_MCE,Melbourne Central Railway Station (Melbourne City),-37.81,144.96,1,,
+        MCE1,Melbourne Central Railway Station (Melbourne City),-37.81,144.96,0,P_MCE,3
+        P_FSS,Flinders Street Railway Station (Melbourne City),-37.82,144.97,1,,
+        FSS4,Flinders Street Railway Station (Melbourne City),-37.82,144.97,0,P_FSS,
+        P_SLB,State Library Station (Melbourne City),-37.81,144.96,1,,
+        SLB1,State Library Station (Melbourne City),-37.81,144.96,0,P_SLB,
+        P_THL,Town Hall Station (Melbourne City),-37.81,144.97,1,,
+        THL1,Town Hall Station (Melbourne City),-37.81,144.97,0,P_THL,
+        P_WTL,Westall Railway Station (Clayton South),-37.94,145.14,1,,
+        WTL1,Westall Railway Station (Clayton South),-37.94,145.14,0,P_WTL,
     """.trimIndent()
 
     private val routes = """
@@ -165,6 +165,21 @@ class GtfsTest {
         val viaFlinders = Interchange(tt.stationByName("Flinders Street")!!.index, tt.stationByName("Town Hall")!!.index)
         val slower = assertNotNull(planner.via(upfield, westall, 7 * 3600 + 55 * 60, viaFlinders))
         assertEquals(9 * 3600, slower.arrival)
+    }
+
+    @Test
+    fun `platform numbers come from platform_code`() {
+        val tt = TimetableBuilder.build(load(), friday).timetable
+        val upfield = tt.stationByName("Upfield")!!.index
+        val flinders = tt.stationByName("Flinders Street")!!.index
+        val trip = tt.trips.indexOfFirst { it.gtfsId == "U1" }
+        val ride = au.trainplanner.routing.Leg.Ride(upfield, flinders, 8 * 3600, 8 * 3600 + 28 * 60, trip = trip, stops = 2)
+        // Upfield has platform 1; Flinders Street's stop has no number in this sample.
+        assertEquals("1" to null, tt.platforms(ride))
+        assertEquals("3", TimetableBuilder.platformFromName("Melbourne Central Station Platform 3", null))
+        assertEquals("2A", TimetableBuilder.platformFromName("Southern Cross platform 2A", null))
+        assertEquals("7", TimetableBuilder.platformFromName("Southern Cross Platform 2A", "7"))
+        assertEquals(null, TimetableBuilder.platformFromName("Flinders Street Station", null))
     }
 
     @Test

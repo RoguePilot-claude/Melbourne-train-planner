@@ -23,12 +23,27 @@ data class LiveAlert(
         (start == 0L || epochSeconds >= start) && (end == 0L || epochSeconds <= end)
 }
 
+/** Where a train is now, from the live Vehicle Positions feed. */
+data class Vehicle(
+    val tripId: String,
+    val routeId: String = "",
+    val lat: Double,
+    val lon: Double,
+    /** Degrees clockwise from north, if given. */
+    val bearing: Float? = null,
+    /** The train's own label, such as its car numbers, if given. */
+    val label: String = "",
+    /** When the position was taken (epoch seconds), 0 if not given. */
+    val timestamp: Long = 0,
+)
+
 /** What the live feeds said, read at [fetchedAt] (epoch seconds). Trips are keyed by GTFS trip id. */
 data class LiveFeed(
     val fetchedAt: Long,
     val delays: Map<String, TripDelay> = emptyMap(),
     val cancelled: Set<String> = emptySet(),
     val alerts: List<LiveAlert> = emptyList(),
+    val vehicles: List<Vehicle> = emptyList(),
 )
 
 /** How one leg is running. */
@@ -54,16 +69,85 @@ fun realtimeTripIds(gtfsId: String): List<String> = gtfsId.removeSuffix("@prev")
 private fun minutes(seconds: Int) = (abs(seconds) + 30) / 60
 
 /**
+ * This timetable with the live feed applied: cancelled trains taken out and every hop of a
+ * late train moved by its delay, so the router plans around them. A delay holds from the
+ * stop it was given for until the next one given; a train doesn't leave before its timetable
+ * time, and a hop never leaves before the one before it arrives.
+ */
+fun Timetable.withLive(feed: LiveFeed): Timetable {
+    if (feed.delays.isEmpty() && feed.cancelled.isEmpty()) return this
+    val out = ArrayList<Connection>(connections.size)
+    for ((t, trip) in trips.withIndex()) {
+        val ids = realtimeTripIds(trip.gtfsId)
+        val hops = tripConnections[t]
+        if (hops.isEmpty()) continue
+        // Station to delay, for each part of the train.
+        val atStation = ids.map { id ->
+            feed.delays[id]?.let { d -> d.byStop.mapNotNull { (stop, s) -> stopStation[stop]?.let { it to s } }.toMap() to d.next }
+        }
+        var current: Int? = null
+        var lastArrival = Int.MIN_VALUE
+        var partSeen = -1
+        for (ci in hops) {
+            val c = connections[ci]
+            val part = trip.parts.indexOfLast { it.startsAt <= c.departure }.coerceAtLeast(0).coerceAtMost(ids.size - 1)
+            if (ids[part] in feed.cancelled) continue
+            val info = atStation.getOrNull(part)
+            if (part != partSeen) {
+                partSeen = part
+                current = info?.second
+            }
+            info?.first?.get(c.from)?.let { current = it }
+            val dep = maxOf(c.departure + maxOf(0, current ?: 0), lastArrival)
+            val arrDelay = info?.first?.get(c.to) ?: current ?: 0
+            val arr = maxOf(c.arrival + arrDelay, dep)
+            info?.first?.get(c.to)?.let { current = it }
+            lastArrival = arr
+            out.add(if (dep == c.departure && arr == c.arrival) c else c.copy(departure = dep, arrival = arr))
+        }
+    }
+    return Timetable(stations, trips, out, footpathsFrom.flatMap { it }, minChangeSeconds, lineColors).also {
+        it.stopStation = stopStation
+        it.routeLine = routeLine
+    }
+}
+
+/**
+ * Live train positions for this journey's map: each train, and whether it is one you ride on.
+ * The other trains shown are those on the lines the journey uses.
+ */
+fun Journey.liveTrains(tt: Timetable, feed: LiveFeed): List<Pair<Vehicle, Boolean>> {
+    val own = HashSet<String>()
+    val lines = HashSet<String>()
+    for (leg in legs) {
+        if (leg !is Leg.Ride) continue
+        own.addAll(realtimeTripIds(tt.trips[leg.trip].gtfsId))
+        for ((line, _) in tt.rideSegments(leg)) lines.add(line)
+    }
+    return feed.vehicles.mapNotNull { v ->
+        when {
+            v.tripId in own -> v to true
+            tt.routeLine[v.routeId]?.let { it in lines } == true -> v to false
+            else -> null
+        }
+    }
+}
+
+/**
  * Applies the live feed to this journey: each train's delay where you board and get off,
  * cancelled trains, changes the delays make you miss, and alerts about its lines and stations.
+ * With [timesAreLive] the journey was planned on [withLive] times, so its times already
+ * include the delays: they are not added again, and the router has already left out changes
+ * that no longer work.
  */
-fun Journey.live(tt: Timetable, feed: LiveFeed): OptionLive {
+fun Journey.live(tt: Timetable, feed: LiveFeed, timesAreLive: Boolean = false): OptionLive {
     val legNotes = ArrayList<LegLive>()
     var cancelled = false
     var missed = false
     var known = false
     var readyAt: Seconds? = null // when you are ready to board the next leg, live
     var lastRideIndex = -1
+    var lastArrDelay: Int? = null
     val alertLines = HashSet<String>()
     val alertStations = HashSet<Int>()
 
@@ -90,9 +174,9 @@ fun Journey.live(tt: Timetable, feed: LiveFeed): OptionLive {
                 val depDelay = delayAt(ids, part, leg.from)
                 val arrPart = trip.parts.indexOfLast { it.startsAt < leg.end }.coerceAtLeast(part)
                 val arrDelay = delayAt(ids, arrPart, leg.to) ?: depDelay
-                val departs = leg.start + maxOf(0, depDelay ?: 0)
+                val departs = leg.start + if (timesAreLive) 0 else maxOf(0, depDelay ?: 0)
                 val change = if (i > 0 && legs[i - 1] is Leg.Ride) tt.minChangeSeconds[leg.from] else 0
-                val missThis = !isCancelled && readyAt != null && readyAt + change > departs && lastRideIndex >= 0
+                val missThis = !timesAreLive && !isCancelled && readyAt != null && readyAt + change > departs && lastRideIndex >= 0
                 val note = when {
                     isCancelled -> LegLive("Cancelled", LiveLevel.PROBLEM)
                     missThis -> LegLive("You may miss this one: the train before is running late", LiveLevel.PROBLEM)
@@ -105,7 +189,8 @@ fun Journey.live(tt: Timetable, feed: LiveFeed): OptionLive {
                 cancelled = cancelled || isCancelled
                 missed = missed || missThis
                 legNotes.add(note)
-                readyAt = leg.end + (arrDelay ?: 0)
+                readyAt = leg.end + if (timesAreLive) 0 else (arrDelay ?: 0)
+                lastArrDelay = arrDelay
                 lastRideIndex = i
             }
         }
@@ -118,7 +203,7 @@ fun Journey.live(tt: Timetable, feed: LiveFeed): OptionLive {
         .distinctBy { it.header }
 
     val liveArrival = if (known) readyAt else null
-    val late = liveArrival?.let { it - arrival } ?: 0
+    val late = if (timesAreLive) lastArrDelay ?: 0 else liveArrival?.let { it - arrival } ?: 0
     val level = when {
         cancelled || missed -> LiveLevel.PROBLEM
         late >= 60 || alerts.isNotEmpty() -> LiveLevel.LATE

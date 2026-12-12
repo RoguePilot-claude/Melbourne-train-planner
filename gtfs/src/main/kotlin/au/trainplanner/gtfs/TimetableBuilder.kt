@@ -28,6 +28,11 @@ data class TimetableBuild(
  */
 object TimetableBuilder {
     private const val DAY = 86_400
+    private val PLATFORM_IN_NAME = Regex("""\bPlatform\s+(\w+)""", RegexOption.IGNORE_CASE)
+
+    /** The platform number riders see: platform_code if given, else "Platform N" in the stop's name. */
+    fun platformFromName(name: String, platformCode: String?): String? =
+        platformCode?.trim()?.takeIf { it.isNotEmpty() } ?: PLATFORM_IN_NAME.find(name)?.groupValues?.get(1)
 
     fun build(
         gtfs: InMemoryGtfs,
@@ -40,6 +45,16 @@ object TimetableBuilder {
 
         // Map every stop to its station (the parent, or itself if it has none).
         fun stationIdOf(stopId: String): String = stopsById[stopId]?.parentStation ?: stopId
+
+        // The platform a stop is: platform_code, or "Platform 2" in its name. Shared strings,
+        // as there are only a few dozen distinct values.
+        val platformNames = HashMap<String, String>()
+        val platformOf = HashMap<String, String?>()
+        fun platformOf(stopId: String): String? = platformOf.getOrPut(stopId) {
+            val st = stopsById[stopId] ?: return@getOrPut null
+            val code = platformFromName(st.name, st.platformCode)
+            code?.let { platformNames.getOrPut(it) { it } }
+        }
 
         val calendar = ServiceCalendar(gtfs.calendars, gtfs.calendarDates)
         val today = calendar.activeServices(date)
@@ -129,6 +144,8 @@ object TimetableBuilder {
                             arrival = b.arrival + offset,
                             trip = t,
                             line = line.takeIf { it != headLine },
+                            fromPlatform = platformOf(a.stopId),
+                            toPlatform = platformOf(b.stopId),
                         ),
                     )
                 }

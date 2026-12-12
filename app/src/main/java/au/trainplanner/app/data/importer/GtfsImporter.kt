@@ -124,7 +124,7 @@ class GtfsImporter(
                 var lastDay: Long? = null
 
                 override fun stop(s: GtfsStop) =
-                    stops.add(StopEntity(s.id, s.name, s.lat, s.lon, s.locationType, s.parentStation))
+                    stops.add(StopEntity(s.id, s.name, s.lat, s.lon, s.locationType, s.parentStation, s.platformCode))
                 override fun route(r: GtfsRoute) = routes.add(RouteEntity(r.id, r.shortName, r.longName, r.type, r.color))
                 override fun shape(points: List<LatLon>) {
                     points.forEachIndexed { i, p -> shapePoints.add(ShapePointEntity(shapeCount, i, p.lat, p.lon)) }

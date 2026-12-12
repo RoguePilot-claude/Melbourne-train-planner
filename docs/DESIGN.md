@@ -149,9 +149,10 @@ row identical to the fastest trip is kept and flagged so you still see it.
 - **Fewest changes as an option**: the router already keeps labels per number of trains,
   so it could also offer "one change, arriving 10 minutes later" next to the fastest.
 - **Profile search** ("every trip in the next hour") for a departure-board style list.
-- **Live delays in routing**: the apps now show live delays, cancellations and alerts on
-  the planned options (`Live.kt` / `live.rs`). A later step is to feed the delays into
-  the router itself, so it plans around a late or cancelled train.
+- **Live delays in routing** (done): for today, `withLive` / `with_live` builds a copy of
+  the timetable with each late trip moved by its delay (never earlier than timetabled,
+  never leaving before it arrived at the previous stop) and cancelled trip parts dropped,
+  and the router plans on that. Plans made this way don't add the delay a second time.
 - **Line filters** ("Cranbourne trains only") and avoided stations.
 - Times are stored as seconds after midnight of the service day; GTFS times past 24:00
   are normal and handled.

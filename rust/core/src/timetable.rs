@@ -50,6 +50,8 @@ pub struct Connection {
     pub arrival: Seconds,
     pub trip: u32,
     pub line: u16,
+    /// Platform at each end, as indexes into [Timetable::platform_names]; 0 when not known.
+    pub platforms: [u16; 2],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,6 +198,8 @@ pub struct Timetable {
     /// line. Filled in by [build]; the live feeds name stops and routes by these ids.
     pub stop_station: HashMap<String, u32>,
     pub route_line: HashMap<String, u16>,
+    /// Platform numbers the connections refer to; index 0 is "not known".
+    pub platform_names: Vec<String>,
     by_name: HashMap<String, u32>,
 }
 
@@ -254,8 +258,26 @@ impl Timetable {
             min_change,
             stop_station: HashMap::new(),
             route_line: HashMap::new(),
+            platform_names: vec![String::new()],
             by_name,
         }
+    }
+
+    /// The platform you board and get off a ride at, where the timetable says.
+    pub fn platforms(&self, ride: &Leg) -> (Option<&str>, Option<&str>) {
+        let Leg::Ride { from, to, start, end, trip, .. } = *ride else { return (None, None) };
+        let name = |i: u16| self.platform_names.get(i as usize).map(String::as_str).filter(|s| !s.is_empty());
+        let (mut a, mut b) = (None, None);
+        for &ci in &self.trip_connections[trip as usize] {
+            let c = &self.connections[ci as usize];
+            if c.from == from && c.departure == start {
+                a = name(c.platforms[0]);
+            }
+            if c.to == to && c.arrival == end {
+                b = name(c.platforms[1]);
+            }
+        }
+        (a, b)
     }
 
     pub fn station(&self, i: u32) -> &Station {
@@ -509,6 +531,19 @@ pub fn build(feed: &Feed, date: Date, links: &[WalkingLink]) -> TimetableBuild {
         continues_as.entry(tr.from_trip.unwrap()).or_insert(tr.to_trip.unwrap());
     }
 
+    let mut platform_names = vec![String::new()];
+    let mut platform_ix: HashMap<&str, u16> = HashMap::new();
+    let mut platform_of = |stop: u32| -> u16 {
+        let p = feed.stops[stop as usize].platform.as_str();
+        if p.is_empty() {
+            return 0;
+        }
+        *platform_ix.entry(p).or_insert_with(|| {
+            platform_names.push(p.to_string());
+            (platform_names.len() - 1).min(u16::MAX as usize) as u16
+        })
+    };
+
     let mut trips = Vec::new();
     let mut connections = Vec::new();
     for (offset, services) in [(0, &today), (-DAY, &yesterday)] {
@@ -569,6 +604,7 @@ pub fn build(feed: &Feed, date: Date, links: &[WalkingLink]) -> TimetableBuild {
                     arrival: b.arrival + offset,
                     trip: t,
                     line,
+                    platforms: [platform_of(a.stop), platform_of(b.stop)],
                 });
             }
         }
@@ -619,6 +655,7 @@ pub fn build(feed: &Feed, date: Date, links: &[WalkingLink]) -> TimetableBuild {
     let changes = (0..n as u32).map(|i| *min_change.get(&i).unwrap_or(&DEFAULT_MIN_CHANGE)).collect();
     let mut timetable = Timetable::new(stations, trips, lines, connections, &footpaths, Some(changes));
     timetable.line_colors = line_colors;
+    timetable.platform_names = platform_names;
     timetable.stop_station = (0..feed.stops.len() as u32)
         .filter_map(|i| station_index.get(&feed.station_of(i)).map(|&s| (feed.stops[i as usize].id.clone(), s)))
         .collect();

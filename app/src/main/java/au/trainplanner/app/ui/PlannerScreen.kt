@@ -136,6 +136,8 @@ fun PlannerScreen(vm: PlannerViewModel) {
                     subtitle = "Option ${state.selected + 1} of $n, arrive ${sel.journey?.arrival?.toClock() ?: "-"}" +
                         if (sel.fastest) ", fastest" else "",
                     map = state.map,
+                    trains = state.trains,
+                    trainsNote = state.trainsNote,
                     canPrev = state.selected > 0,
                     canNext = state.selected < n - 1,
                     onPrev = { vm.select(state.selected - 1) },
@@ -205,8 +207,15 @@ fun PlannerScreen(vm: PlannerViewModel) {
                 }
             }
 
-            val tt = state.timetable
+            val tt = state.resultsTimetable ?: state.timetable
             if (tt != null && state.results.isNotEmpty()) {
+                if (state.plannedLive) item {
+                    Text(
+                        "Planned with live times: late trains are moved and cancelled ones left out.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Tone.good,
+                    )
+                }
                 item { ComparisonTable(state.results, tt, state.live, state.selected, vm::select) }
                 itemsIndexed(state.results) { i, r ->
                     OptionCard(
@@ -501,6 +510,7 @@ private fun OptionCard(
                             "\n      becomes $line at ${tt.station(at).name}, stay on board"
                         }
                         val isBus = tt.isBus(leg)
+                        val platforms = tt.platforms(leg)
                         val bus = Tone.bus
                         Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             // A coloured bar marks a replacement bus leg.
@@ -512,7 +522,8 @@ private fun OptionCard(
                                 if (isBus) Pill("REPLACEMENT BUS", bus)
                                 Text(
                                     "${leg.start.toClock()}  ${vehicleName(segs.first().first)} to ${tt.headsignFor(leg)}\n" +
-                                        "      ${tt.station(leg.from).name} to ${tt.station(leg.to).name}, " +
+                                        "      ${withPlatform(tt.station(leg.from).name, platforms.first)} to " +
+                                        "${withPlatform(tt.station(leg.to).name, platforms.second)}, " +
                                         "arrive ${leg.end.toClock()} (${leg.stops} stop${if (leg.stops == 1) "" else "s"})" + carriesOn,
                                     color = if (isBus) bus else Color.Unspecified,
                                 )
@@ -618,3 +629,6 @@ private fun SavedTrips(
         item { Spacer(Modifier.padding(24.dp)) }
     }
 }
+
+/** "Westall (platform 1)", or just the name when the platform isn't known. */
+private fun withPlatform(name: String, platform: String?) = if (platform == null) name else "$name (platform $platform)"
