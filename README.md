@@ -6,7 +6,7 @@ walking links (State Library to Melbourne Central, Town Hall to Flinders Street,
 North Melbourne) and line switches such as Caulfield onto a Frankston train into the City
 Loop.
 
-Status (12 Dec 2026): builds and runs. The core has 55 unit tests, and the router matches a
+Status (12 Dec 2026): builds and runs. The core has 56 unit tests, and the router matches a
 brute-force reference on 16,000 random trips. Trams and buses are new in build 12 and have
 not yet been checked against the real timetable.
 
@@ -78,6 +78,10 @@ leg. The **Map** tab shows the selected option full size.
   stations first.
 - **Replacement buses** are orange: a BUS banner on the option, an orange bar and
   "Replacement bus" label on the leg, and an orange dashed line on the map.
+- **Current trip**: the option you last picked is remembered. If the app closes, a Current
+  trip card at the top of the Trip tab offers **Show my trip**, which plans it again (with
+  live times when on hand) and shows its legs and platforms right there, with **Map** for
+  the live map. It stays until half an hour after the trip arrives, or until **Clear**.
 - **Later trains** plans again from a minute after the top option leaves.
 - **Leaves in N min** shows on each option when it's for today.
 - **☆ Save trip** keeps From and To on the **Saved** tab, where you set a time and tap

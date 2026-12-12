@@ -306,6 +306,39 @@ component Legend inherits VerticalLayout {
     }
 }
 
+// One leg of a trip: what to catch, where from and to, and live news.
+component LegLine inherits HorizontalLayout {
+    in property <LegRow> leg;
+    spacing: 8px;
+    // A coloured bar marks a replacement bus leg.
+    Rectangle { width: 4px; border-radius: 2px; background: leg.kind == "bus" ? Tone.bus : transparent; }
+    VerticalLayout {
+        spacing: 1px;
+        horizontal-stretch: 1;
+        if leg.kind == "bus": HorizontalLayout { alignment: start; Pill { text: "REPLACEMENT BUS"; tone: Tone.bus; } }
+        if leg.kind == "tram": HorizontalLayout { alignment: start; Pill { text: "TRAM"; tone: Tone.tram; } }
+        if leg.kind == "busroute": HorizontalLayout { alignment: start; Pill { text: "BUS"; tone: Tone.bus; } }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                horizontal-stretch: 1;
+                text: leg.title;
+                wrap: word-wrap;
+                font-weight: leg.kind == "walk" ? 400 : 600;
+                color: leg.kind == "bus" ? Tone.bus : Palette.foreground;
+            }
+            // Where to board, easy to spot when changing trains.
+            if leg.platform != "": VerticalLayout {
+                alignment: start;
+                Pill { text: "Platform " + leg.platform; tone: Palette.accent-background; }
+            }
+        }
+        Text { text: leg.detail; wrap: word-wrap; font-size: 13px; color: Palette.foreground.with-alpha(0.8); }
+        if leg.note != "": Text { text: leg.note; wrap: word-wrap; font-size: 13px; color: Palette.accent-background; }
+        if leg.live != "": Text { text: leg.live; wrap: word-wrap; font-size: 13px; font-weight: 600; color: Tone.level(leg.live-level); }
+    }
+}
+
 component StationField inherits VerticalLayout {
     in property <string> label;
     in-out property <string> text;
@@ -351,6 +384,10 @@ export component AppWindow inherits Window {
     in property <string> feed-summary: "No timetable yet";
     // Shown on the Trip tab only when the timetable is missing or out of date.
     in property <string> timetable-warning;
+    // The trip you're on (the last option picked), offered at the top of the Trip tab, and
+    // whether it's opened there with its legs.
+    in property <string> current-trip;
+    in-out property <bool> current-open;
     // The same warning worded for the Settings tab.
     in property <string> timetable-note;
     in property <string> busy;
@@ -421,6 +458,8 @@ export component AppWindow inherits Window {
     callback import-local();
     callback from-edited(string);
     callback from-focused();
+    callback open-current();
+    callback clear-current();
     callback to-focused();
     callback to-edited(string);
     callback from-picked(string);
@@ -538,6 +577,39 @@ export component AppWindow inherits Window {
                         HorizontalLayout {
                             alignment: start;
                             Button { text: "Open Settings"; clicked => { root.tab = 3; } }
+                        }
+                    }
+                }
+                // Back to the train you're on after the app closes.
+                if root.current-trip != "" && (root.results.length == 0 || root.current-open): Card {
+                    border-width: 2px;
+                    border-color: Palette.accent-background;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        Text { text: "Current trip"; font-size: 12px; font-weight: 600; color: Palette.accent-background; }
+                        Text { text: root.current-trip; wrap: word-wrap; font-size: 15px; font-weight: 600; color: Palette.foreground; }
+                        if root.current-open && root.results.length > root.selected: VerticalLayout {
+                            spacing: 6px;
+                            property <OptionRow> r: root.results[root.selected];
+                            Text { text: r.label; wrap: word-wrap; font-size: 13px; color: Palette.foreground.with-alpha(0.8); }
+                            if r.depart-in != "": Text { text: r.depart-in; font-size: 12px; color: Palette.foreground.with-alpha(0.75); }
+                            if r.live-summary != "": Text {
+                                text: r.live-summary;
+                                wrap: word-wrap;
+                                font-size: 13px;
+                                font-weight: 600;
+                                color: Tone.level(r.live-level == 0 ? 2 : r.live-level);
+                            }
+                            for l in r.legs: LegLine { leg: l; }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            if !root.current-open: Button { text: "Show my trip"; primary: true; enabled: root.ready; clicked => { root.open-current(); } }
+                            if root.current-open: Button { text: "Map"; clicked => { root.tab = 1; } }
+                            if root.current-open: Button { text: "Hide"; clicked => { root.current-open = false; } }
+                            Button { text: "Clear"; clicked => { root.clear-current(); } }
                         }
                     }
                 }
@@ -781,36 +853,7 @@ export component AppWindow inherits Window {
                             }
                         }
                         if !r.has-journey: Text { text: "No trains fit this option after the chosen time."; wrap: word-wrap; color: Palette.foreground; }
-                        for l in r.legs: HorizontalLayout {
-                            spacing: 8px;
-                            // A coloured bar marks a replacement bus leg.
-                            Rectangle { width: 4px; border-radius: 2px; background: l.kind == "bus" ? Tone.bus : transparent; }
-                            VerticalLayout {
-                                spacing: 1px;
-                                horizontal-stretch: 1;
-                                if l.kind == "bus": HorizontalLayout { alignment: start; Pill { text: "REPLACEMENT BUS"; tone: Tone.bus; } }
-                                if l.kind == "tram": HorizontalLayout { alignment: start; Pill { text: "TRAM"; tone: Tone.tram; } }
-                                if l.kind == "busroute": HorizontalLayout { alignment: start; Pill { text: "BUS"; tone: Tone.bus; } }
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    Text {
-                                        horizontal-stretch: 1;
-                                        text: l.title;
-                                        wrap: word-wrap;
-                                        font-weight: l.kind == "walk" ? 400 : 600;
-                                        color: l.kind == "bus" ? Tone.bus : Palette.foreground;
-                                    }
-                                    // Where to board, easy to spot when changing trains.
-                                    if l.platform != "": VerticalLayout {
-                                        alignment: start;
-                                        Pill { text: "Platform " + l.platform; tone: Palette.accent-background; }
-                                    }
-                                }
-                                Text { text: l.detail; wrap: word-wrap; font-size: 13px; color: Palette.foreground.with-alpha(0.8); }
-                                if l.note != "": Text { text: l.note; wrap: word-wrap; font-size: 13px; color: Palette.accent-background; }
-                                if l.live != "": Text { text: l.live; wrap: word-wrap; font-size: 13px; font-weight: 600; color: Tone.level(l.live-level); }
-                            }
-                        }
+                        for l in r.legs: LegLine { leg: l; }
                     }
                 }
                 Rectangle { height: 40px; }

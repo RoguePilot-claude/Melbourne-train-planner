@@ -38,6 +38,8 @@ pub struct OptionView {
     pub has_journey: bool,
     /// When the first leg leaves, as seconds after midnight (for "leaves in 5 min").
     pub depart_at: Seconds,
+    /// When the last leg arrives, as seconds after midnight.
+    pub arrive_at: Seconds,
     /// The platform the first train leaves from, empty when not known.
     pub platform: String,
     /// "Uses a replacement bus" style warning, empty when the trip is all trains.
@@ -245,6 +247,7 @@ impl Session {
                     v.legs = j.legs.iter().map(|l| leg_view(tt, l)).collect();
                     v.platform = v.legs.iter().find(|l| l.kind != "walk").map(|l| l.platform.clone()).unwrap_or_default();
                     v.depart_at = j.departure();
+                    v.arrive_at = j.arrival();
                     let buses = replacement_buses(tt, j);
                     if !buses.is_empty() {
                         let names: Vec<&str> = buses.iter().map(|b| b.strip_suffix(" replacement bus").unwrap_or(b)).collect();

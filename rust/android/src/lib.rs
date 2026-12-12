@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use trainplanner_core::favourites::{self, Favourite};
 use trainplanner_core::live::{read_feed, LiveFeed, KEY_HEADERS, SERVICE_ALERTS_URL, TRIP_UPDATES_URL, VEHICLE_POSITIONS_URL};
 use trainplanner_core::map::{JourneyMap, MapLegKind, MapStopRole, TrackShapes, View};
+use trainplanner_core::current::CurrentTrip;
 use trainplanner_core::freshness::{self, TimetableInfo};
 use trainplanner_core::recent;
 use trainplanner_core::settings::{Modes, Settings, CUTOFF_CHOICES, EXTRA_CHANGE_CHOICES, WALK_CHOICES};
@@ -40,6 +41,8 @@ const LIVE_KEY_FILE: &str = "live_key.txt";
 const SETTINGS_FILE: &str = "settings.txt";
 /// The last few stations planned from or to, offered when a station box is tapped.
 const RECENT_FILE: &str = "recent_stations.txt";
+/// The trip you're on: the last option picked, to open again after the app closes.
+const CURRENT_FILE: &str = "current_trip.txt";
 /// Which saved trip the home-screen widget shows (its place in the list).
 const WIDGET_TRIP_FILE: &str = "widget_trip.txt";
 /// Live info is refreshed this often while today's options are on screen...
@@ -103,6 +106,7 @@ struct App {
     /// The last trip planned (from, to, leave time, date), to plan again on new live info.
     last_request: Option<(String, String, i32, Day)>,
     recent: Vec<String>,
+    current: Option<CurrentTrip>,
     /// The note on the timetable in use, and the saved file's time when it was loaded, to
     /// notice when the background job saves a new one.
     timetable: Option<TimetableInfo>,
@@ -135,6 +139,7 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
     let live_key = read(LIVE_KEY_FILE).trim().to_string();
     let settings = Settings::decode(&read(SETTINGS_FILE));
     let recent_stations = recent::decode(&read(RECENT_FILE));
+    let current = CurrentTrip::decode(&read(CURRENT_FILE));
     if let Some((f, t)) = read(LAST_TRIP_FILE).trim().split_once('\t') {
         ui.set_from_text(f.into());
         ui.set_to_text(t.into());
@@ -172,6 +177,7 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
         live_got: None,
         last_request: None,
         recent: recent_stations,
+        current,
         timetable: None,
         cache_stamp: None,
         loading: false,
@@ -193,6 +199,7 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
         }
     }
     show_timetable(&ui, &app);
+    show_current(&ui, &app);
 
     let weak = ui.as_weak();
     let a = app.clone();
@@ -504,6 +511,7 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
             refresh_rows(&ui, &a);
             reload_if_saved(&ui, &a);
             show_timetable(&ui, &a);
+            show_current(&ui, &a);
             let due = {
                 let g = a.lock().unwrap();
                 !g.live_key.is_empty()
@@ -530,9 +538,30 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
             }
             g.selected = i as usize;
             g.fit_pending = true;
+            save_current(&mut g);
         }
         ui.set_selected(i);
         show_selected_map(&ui, &a);
+        show_current(&ui, &a);
+    });
+
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_open_current(move || {
+        let ui = weak.unwrap();
+        open_current(&ui, &a);
+    });
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_clear_current(move || {
+        let ui = weak.unwrap();
+        {
+            let mut g = a.lock().unwrap();
+            g.current = None;
+            let _ = std::fs::remove_file(g.data_dir.join(CURRENT_FILE));
+        }
+        ui.set_current_open(false);
+        show_current(&ui, &a);
     });
     let weak = ui.as_weak();
     let a = app.clone();
@@ -659,9 +688,78 @@ fn plan(ui: &AppWindow, app: &Shared) {
         return;
     };
     ui.set_error("".into());
+    ui.set_current_open(false);
     let from = ui.get_from_text().trim().to_string();
     let to = ui.get_to_text().trim().to_string();
     run_plan(ui, app, (from, to, time, date), false);
+}
+
+/// Saves the option on screen as the trip you're on.
+fn save_current(g: &mut App) {
+    let (Some((from, to, time, date)), Some(v)) = (g.last_request.clone(), g.views.get(g.selected)) else { return };
+    if !v.has_journey {
+        return;
+    }
+    let trip = CurrentTrip { from, to, time, date, label: v.label.clone(), depart_at: v.depart_at, arrive_at: v.arrive_at };
+    if g.current.as_ref() != Some(&trip) {
+        let _ = std::fs::write(g.data_dir.join(CURRENT_FILE), trip.encode());
+        g.current = Some(trip);
+    }
+}
+
+/// The Current trip card's line, empty once the trip is over.
+fn show_current(ui: &AppWindow, app: &Shared) {
+    let (today, now) = local_now();
+    let text = {
+        let g = app.lock().unwrap();
+        g.current.as_ref().filter(|c| c.is_current(today, now)).map(CurrentTrip::summary).unwrap_or_default()
+    };
+    if text.is_empty() {
+        ui.set_current_open(false);
+    }
+    ui.set_current_trip(text.into());
+}
+
+/// Plans the trip you're on again (with live times when on hand), picks the same option and
+/// opens it at the top of the Trip tab.
+fn open_current(ui: &AppWindow, app: &Shared) {
+    let Some(trip) = app.lock().unwrap().current.clone() else { return };
+    ui.set_from_text(trip.from.clone().into());
+    ui.set_to_text(trip.to.clone().into());
+    ui.set_from_matches(strings(vec![]));
+    ui.set_to_matches(strings(vec![]));
+    app.lock().unwrap().time_text = clock(trip.time);
+    ui.set_time_text(clock(trip.time).into());
+    ui.set_day_offset(trip.date.0 - local_now().0 .0);
+    refresh_date_label(ui);
+    ui.set_error("".into());
+    run_plan(ui, app, (trip.from.clone(), trip.to.clone(), trip.time, trip.date), false);
+    let found = {
+        let mut g = app.lock().unwrap();
+        let found = g.views.iter().position(|v| v.has_journey && v.label == trip.label);
+        match found {
+            Some(i) => {
+                g.selected = i;
+                g.fit_pending = true;
+                save_current(&mut g);
+            }
+            None => {
+                // The option has gone (say, a cancelled train): keep the trip as it was.
+                let _ = std::fs::write(g.data_dir.join(CURRENT_FILE), trip.encode());
+                g.current = Some(trip);
+            }
+        }
+        found
+    };
+    match found {
+        Some(i) => {
+            ui.set_selected(i as i32);
+            show_selected_map(ui, app);
+        }
+        None => ui.set_error("That option no longer runs, so the options that do are below.".into()),
+    }
+    ui.set_current_open(found.is_some());
+    show_current(ui, app);
 }
 
 /// Plans again with the last request, on new live info, keeping the option shown.
@@ -730,6 +828,12 @@ fn run_plan(ui: &AppWindow, app: &Shared, request: (String, String, i32, Day), q
                 if !keep {
                     g.selected = 0;
                     g.fit_pending = true;
+                }
+                // A live replan keeps the trip you're on up to date, as long as it's still the
+                // option shown (live times can reorder the options).
+                let same = g.views.get(g.selected).zip(g.current.as_ref()).is_some_and(|(v, c)| v.label == c.label);
+                if !quiet || (keep && same) {
+                    save_current(&mut g);
                 }
                 if !quiet {
                     g.planned_at = Some(Instant::now());
