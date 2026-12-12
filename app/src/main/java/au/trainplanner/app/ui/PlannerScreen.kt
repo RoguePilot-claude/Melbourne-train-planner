@@ -20,7 +20,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.SelectableDates
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
@@ -44,17 +48,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import au.trainplanner.routing.Leg
+import au.trainplanner.routing.REASONABLE_EXTRA_MINUTES
 import au.trainplanner.routing.RouteOption
 import au.trainplanner.routing.Station
 import au.trainplanner.routing.Timetable
 import au.trainplanner.routing.toClock
 import au.trainplanner.routing.vehicleName
 import java.time.LocalDate
-import java.time.LocalTime
-import java.time.format.DateTimeParseException
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 
 @Composable
 fun PlannerScreen(vm: PlannerViewModel) {
@@ -99,30 +109,19 @@ fun PlannerScreen(vm: PlannerViewModel) {
                 StationPicker("To", state.stations, state.destination, vm::setDestination)
             }
 
-            item { WhenRow(state.date, state.time, vm::setDate, vm::setTime) }
+            item { WhenRow(state.date, state.firstDay, state.lastDay, state.timeText, vm::setDate, vm::editTime, vm::now) }
 
-            if (state.origin != null && state.destination != null) {
-                item {
-                    Text("Where to change", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        state.pinnedLabel?.let { "Your route: $it" }
-                            ?: "Nothing pinned: Plan compares every option below. Tap options to pin them in order.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    state.suggestions.forEach { s ->
-                        val pos = state.pinned.indexOf(s.interchange)
-                        FilterChip(
-                            selected = pos >= 0,
-                            onClick = { vm.toggle(s.interchange) },
-                            label = { Text(if (pos >= 0) "${pos + 1}. ${s.label}" else s.label) },
-                        )
-                    }
-                    AddChange(state.stations, vm::linesAt, vm::addChange)
-                    if (state.pinned.isNotEmpty()) TextButton(onClick = vm::clearPinned) { Text("Clear pinned changes") }
-                    Button(onClick = vm::plan, enabled = state.timetable != null && state.busy == null, modifier = Modifier.padding(top = 8.dp)) {
-                        Text("Plan")
-                    }
-                }
+            item {
+                Text(
+                    "Plan compares the fastest trip with every place to change that gets you there " +
+                        "within $REASONABLE_EXTRA_MINUTES minutes of it.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Button(
+                    onClick = vm::plan,
+                    enabled = state.timetable != null && state.busy == null && state.origin != null && state.destination != null,
+                    modifier = Modifier.padding(top = 8.dp),
+                ) { Text("Plan") }
             }
 
             val tt = state.timetable
@@ -179,50 +178,73 @@ private fun StationPicker(label: String, stations: List<Station>, selected: Stat
     }
 }
 
-/** Pin a change at any station, optionally onto one line ("Caulfield, Frankston train"). */
+/**
+ * Leave time and date. The time box takes digits only and adds the colon itself; the date is
+ * today, tomorrow, or any day the timetable covers, from a calendar.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AddChange(
-    stations: List<Station>,
-    linesAt: (Station) -> List<String>,
-    onAdd: (Station, String?) -> Unit,
+private fun WhenRow(
+    date: LocalDate,
+    firstDay: LocalDate?,
+    lastDay: LocalDate?,
+    timeText: String,
+    onDate: (LocalDate) -> Unit,
+    onTime: (String) -> Unit,
+    onNow: () -> Unit,
 ) {
-    var station by remember { mutableStateOf<Station?>(null) }
-    StationPicker("Add a change at…", stations, station) { station = it }
-    val picked = station ?: return
-    val lines = remember(picked) { linesAt(picked) }
-    Text("Onto which line?", style = MaterialTheme.typography.bodySmall)
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(selected = false, onClick = { onAdd(picked, null); station = null }, label = { Text("Any") })
-        lines.forEach { line ->
-            FilterChip(selected = false, onClick = { onAdd(picked, line); station = null }, label = { Text(line) })
+    var picking by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                // The cursor always sits at the end, so typing carries on after an added colon.
+                value = TextFieldValue(timeText, TextRange(timeText.length)),
+                onValueChange = { onTime(it.text) },
+                label = { Text("Leave after") },
+                placeholder = { Text("HH:MM") },
+                isError = timeText.isNotEmpty() && timeText.length < 5,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                modifier = Modifier.width(170.dp),
+            )
+            TextButton(onClick = onNow) { Text("Now") }
         }
-    }
-}
-
-@Composable
-private fun WhenRow(date: LocalDate, time: LocalTime, onDate: (LocalDate) -> Unit, onTime: (LocalTime) -> Unit) {
-    var text by remember(time) { mutableStateOf(time.toString()) }
-    var bad by remember { mutableStateOf(false) }
-    Column {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
-            value = text,
-            onValueChange = {
-                text = it
-                bad = try { onTime(LocalTime.parse(it)); false } catch (e: DateTimeParseException) { true }
-            },
-            label = { Text("Leave after (HH:mm)") },
-            isError = bad,
-            singleLine = true,
-            modifier = Modifier.width(170.dp),
-        )
-        TextButton(onClick = { onTime(LocalTime.now().withSecond(0).withNano(0)) }) { Text("Now") }
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         val today = LocalDate.now()
-        FilterChip(selected = date == today, onClick = { onDate(today) }, label = { Text("Today") })
-        FilterChip(selected = date == today.plusDays(1), onClick = { onDate(today.plusDays(1)) }, label = { Text("Tomorrow") })
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = date == today, onClick = { onDate(today) }, label = { Text("Today") })
+            FilterChip(selected = date == today.plusDays(1), onClick = { onDate(today.plusDays(1)) }, label = { Text("Tomorrow") })
+            FilterChip(
+                selected = date != today && date != today.plusDays(1),
+                onClick = { picking = true },
+                label = { Text("Pick a date") },
+            )
+        }
+        Text(date.format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy")), style = MaterialTheme.typography.bodySmall)
     }
+    if (picking) {
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+            selectableDates = object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean {
+                    val day = Instant.ofEpochMilli(utcTimeMillis).atZone(ZoneOffset.UTC).toLocalDate()
+                    return (firstDay == null || day >= firstDay) && (lastDay == null || day <= lastDay)
+                }
+            },
+        )
+        DatePickerDialog(
+            onDismissRequest = { picking = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    pickerState.selectedDateMillis?.let {
+                        onDate(Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate())
+                    }
+                    picking = false
+                }) { Text("OK") }
+            },
+            dismissButton = { TextButton(onClick = { picking = false }) { Text("Cancel") } },
+        ) {
+            DatePicker(state = pickerState, title = { Text("Travel date", Modifier.padding(start = 24.dp, top = 16.dp)) })
+        }
     }
 }
 

@@ -95,11 +95,14 @@ every week or two.
 
 ## 4. Use it
 
-Pick From and To, set the time and press **Plan**. With nothing pinned it compares
-every sensible change point. To force a route, tap suggestions under "Where to change"
-in the order you want them, or use "Add a change at…" to pick any station and the
-line to board there (for example Caulfield, Frankston). The table shows leave,
-arrive, total, wait, walk and changes for each option; the cards below list each leg.
+Pick From and To, type the leave time (digits only: 0830 becomes 08:30), choose
+Today, Tomorrow or any day the timetable covers with **Pick a date**, and press
+**Plan**. It shows the fastest trip, then every place to change that gets you there
+within 30 minutes of it (Caulfield onto a Frankston train, the Metro Tunnel walks,
+Flinders Street and so on); changes that don't work at that time are left out. The
+table shows leave, arrive, total, wait, walk and changes for each option, tapping a
+row shows it on the map, and the cards below list each leg. Both apps work the same
+way. The command-line tools still take `--via` to force a route.
 
 ## 5. The Rust version (`rust/`)
 

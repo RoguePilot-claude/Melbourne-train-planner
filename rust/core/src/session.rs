@@ -1,21 +1,13 @@
-//! What the app screen needs, with no UI toolkit in sight: station search, suggested and
-//! pinned changes, and planning results as display strings. The Android crate maps these
+//! What the app screen needs, with no UI toolkit in sight: station search, the dates the
+//! timetable covers, and planning results as display strings. The Android crate maps these
 //! onto Slint; tests drive them directly.
 
 use crate::links::WalkingLink;
 use crate::map::{journey_map, JourneyMap, TrackShapes};
-use crate::planner::{label_all, Interchange, Planner};
+use crate::planner::{Planner, REASONABLE_EXTRA_MINUTES};
 use crate::timetable::{self, vehicle_name, Leg, Timetable};
 use crate::{clock, links, Date, Feed, Seconds};
 use std::sync::Arc;
-
-/// A change pinned by the user, stored by name so it survives a rebuild for another day.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PinSpec {
-    pub alight: String,
-    pub board: String,
-    pub line: Option<String>,
-}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LegView {
@@ -46,12 +38,11 @@ pub struct Session {
     shapes: Option<Arc<TrackShapes>>,
     links: Vec<WalkingLink>,
     built: Option<(Date, Timetable, Vec<String>)>,
-    pub pins: Vec<PinSpec>,
 }
 
 impl Default for Session {
     fn default() -> Self {
-        Session { feed: None, shapes: None, links: links::defaults(), built: None, pins: Vec::new() }
+        Session { feed: None, shapes: None, links: links::defaults(), built: None }
     }
 }
 
@@ -69,6 +60,11 @@ impl Session {
 
     pub fn has_feed(&self) -> bool {
         self.feed.is_some()
+    }
+
+    /// First and last day the loaded timetable has trains for.
+    pub fn date_range(&self) -> Option<(Date, Date)> {
+        self.feed.as_ref()?.date_range()
     }
 
     pub fn feed(&self) -> Option<&Arc<Feed>> {
@@ -124,49 +120,9 @@ impl Session {
         tt.station_by_name(name).map(|i| tt.station(i).name.clone())
     }
 
-    /// Suggested changes between two stations, with their labels.
-    pub fn suggestions(&mut self, date: Date, from: &str, to: &str) -> Vec<(PinSpec, String)> {
-        let Some(tt) = self.tt(date) else { return Vec::new() };
-        let (Some(a), Some(b)) = (tt.station_by_name(from), tt.station_by_name(to)) else { return Vec::new() };
-        if a == b {
-            return Vec::new();
-        }
-        let mut out: Vec<(PinSpec, String)> = Planner::new(tt)
-            .suggest_interchanges(a, b)
-            .into_iter()
-            .map(|ic| (spec_of(tt, &ic), ic.label(tt)))
-            .collect();
-        out.sort_by(|x, y| x.1.cmp(&y.1));
-        out
-    }
-
-    /// Pins or unpins a change; pinned changes are used in the order they were tapped.
-    pub fn toggle(&mut self, pin: PinSpec) {
-        if let Some(i) = self.pins.iter().position(|p| *p == pin) {
-            self.pins.remove(i);
-        } else {
-            self.pins.push(pin);
-        }
-    }
-
-    pub fn pinned_label(&mut self, date: Date) -> String {
-        if self.pins.is_empty() {
-            return String::new();
-        }
-        let pins = self.pins.clone();
-        match self.tt(date) {
-            Some(tt) => match to_interchanges(tt, &pins) {
-                Some(ics) => label_all(&ics, tt),
-                None => "a pinned change isn't served on this day".into(),
-            },
-            None => String::new(),
-        }
-    }
-
-    /// Plans from `from` to `to` leaving after `time`. With nothing pinned, compares every
-    /// suggestion; with pins, shows the fastest and the pinned route.
+    /// Plans from `from` to `to` leaving after `time`: the fastest trip, then every place to
+    /// change that gets there within [`REASONABLE_EXTRA_MINUTES`] of it.
     pub fn plan(&mut self, date: Date, from: &str, to: &str, time: Seconds) -> Result<Vec<OptionView>, String> {
-        let pins = self.pins.clone();
         let shapes = self.shapes.clone();
         let tt = self.tt(date).ok_or("Load a timetable first")?;
         let a = tt.station_by_name(from).ok_or_else(|| format!("No station called \"{from}\""))?;
@@ -174,19 +130,7 @@ impl Session {
         if a == b {
             return Err("From and To are the same station".into());
         }
-        let planner = Planner::new(tt);
-        let rows = if pins.is_empty() {
-            planner.compare(a, b, time, None, 45)
-        } else {
-            let ics = to_interchanges(tt, &pins).ok_or("A pinned change isn't served on this day; clear it and try again")?;
-            let fastest = planner.fastest(a, b, time);
-            let pinned = planner.via(a, b, time, &ics);
-            let same = matches!((&fastest, &pinned), (Some(f), Some(p)) if f.legs == p.legs);
-            vec![
-                crate::planner::RouteOption { label: "Fastest".into(), interchanges: vec![], journey: fastest, same_as_fastest: false },
-                crate::planner::RouteOption { label: label_all(&ics, tt), interchanges: ics, journey: pinned, same_as_fastest: same },
-            ]
-        };
+        let rows = Planner::new(tt).compare(a, b, time, None, REASONABLE_EXTRA_MINUTES);
         Ok(rows
             .iter()
             .enumerate()
@@ -213,29 +157,6 @@ impl Session {
             })
             .collect())
     }
-}
-
-fn spec_of(tt: &Timetable, ic: &Interchange) -> PinSpec {
-    PinSpec {
-        alight: tt.station(ic.alight).name.clone(),
-        board: tt.station(ic.board).name.clone(),
-        line: ic.board_line.map(|l| tt.line_name(l).to_string()),
-    }
-}
-
-fn to_interchanges(tt: &Timetable, pins: &[PinSpec]) -> Option<Vec<Interchange>> {
-    pins.iter()
-        .map(|p| {
-            Some(Interchange {
-                alight: tt.station_by_name(&p.alight)?,
-                board: tt.station_by_name(&p.board)?,
-                board_line: match &p.line {
-                    Some(l) => Some(tt.line_id(l)?),
-                    None => None,
-                },
-            })
-        })
-        .collect()
 }
 
 fn leg_view(tt: &Timetable, leg: &Leg) -> LegView {
@@ -333,16 +254,13 @@ mod tests {
         // Boarding the same train at Town Hall shows the Sunbury part's headsign.
         let rows = s.plan(d, "Town Hall", "Arden", 8 * 3600).unwrap();
         assert!(rows[0].legs[0].title.ends_with("Sunbury train to West Footscray"), "{:?}", rows[0].legs[0]);
-        let sug = s.suggestions(d, "Westall", "Upfield");
-        assert!(sug.iter().any(|(_, l)| l == "Change at Arden, walk to North Melbourne"), "{sug:?}");
-        s.toggle(sug.iter().find(|(_, l)| l.contains("Arden")).unwrap().0.clone());
-        assert_eq!(s.pinned_label(d), "Change at Arden, walk to North Melbourne");
+        // Every option shown is a trip that works: no empty rows.
         let rows = s.plan(d, "Westall", "Upfield", 7 * 3600 + 55 * 60).unwrap();
-        assert_eq!(rows.len(), 2);
-        assert!(rows[1].same_as_fastest);
+        assert!(rows.iter().all(|r| r.has_journey), "{rows:?}");
+        assert!(rows[1..].iter().any(|r| r.label == "Change at Arden, walk to North Melbourne" && r.same_as_fastest), "{rows:?}");
+        assert_eq!(s.date_range(), Some((Date::from_ymd(2026, 12, 1), Date::from_ymd(2026, 12, 31))));
         // Saturday: weekday service doesn't run.
         let sat = Date::from_ymd(2026, 12, 19);
-        s.pins.clear();
         let rows = s.plan(sat, "Westall", "Upfield", 8 * 3600).unwrap_or_default();
         assert!(rows.is_empty() || !rows[0].has_journey);
     }

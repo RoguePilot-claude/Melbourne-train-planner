@@ -1,7 +1,7 @@
 // Melbourne train planner, Rust + Slint. One scrolling page, like the Kotlin app:
-// timetable status, From/To with type-ahead, leave time, where to change, comparison.
+// timetable status, From/To with type-ahead, leave date and time, comparison.
 
-import { Button, LineEdit, ScrollView, ProgressIndicator, Palette } from "std-widgets.slint";
+import { Button, LineEdit, ScrollView, ProgressIndicator, Palette, DatePickerPopup } from "std-widgets.slint";
 
 export struct LegRow {
     kind: string, // "ride" or "walk"
@@ -47,41 +47,9 @@ export struct LegendRow {
     text: string,
 }
 
-export struct Suggestion {
-    label: string,
-    // 0 = not pinned, else its place in the pinned order.
-    pinned: int,
-}
-
 component Card inherits Rectangle {
     background: Palette.alternate-background;
     border-radius: 12px;
-}
-
-component Chip inherits Rectangle {
-    in property <string> text;
-    in property <int> number;
-    callback clicked();
-    min-height: 40px;
-    border-radius: 8px;
-    border-width: 1px;
-    border-color: number > 0 ? Palette.accent-background : Palette.border;
-    background: number > 0 ? Palette.accent-background.with-alpha(0.18) : transparent;
-    HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
-        padding-top: 8px;
-        padding-bottom: 8px;
-        Text {
-            text: (number > 0 ? "\{number}. " : "") + root.text;
-            wrap: word-wrap;
-            vertical-alignment: center;
-            color: Palette.foreground;
-        }
-    }
-    TouchArea {
-        clicked => { root.clicked(); }
-    }
 }
 
 // The selected journey over the whole train network (grey), drawn from the timetable's
@@ -249,9 +217,12 @@ export component AppWindow inherits Window {
     in-out property <string> time-text;
     in-out property <int> day-offset;
     in property <string> date-label;
+    // The date the picker opens on.
+    in property <int> picker-year;
+    in property <int> picker-month;
+    in property <int> picker-day;
 
-    in property <[Suggestion]> suggestions;
-    in property <string> pinned-label;
+    in property <string> options-note;
     in property <[OptionRow]> results;
     in property <string> result-note;
     in-out property <int> selected;
@@ -275,8 +246,8 @@ export component AppWindow inherits Window {
     callback now();
     callback set-day(int);
     callback time-edited(string);
-    callback toggle(int);
-    callback clear-pins();
+    callback open-date-picker();
+    callback date-picked(int, int, int);
     callback plan();
     callback select(int);
     callback map-resized(length, length);
@@ -328,45 +299,37 @@ export component AppWindow inherits Window {
 
             VerticalLayout {
                 spacing: 4px;
-                Text { text: "Leave after (HH:MM)"; font-size: 13px; color: Palette.foreground.with-alpha(0.7); }
+                Text { text: "Leave after"; font-size: 13px; color: Palette.foreground.with-alpha(0.7); }
                 HorizontalLayout {
                     spacing: 8px;
-                    LineEdit {
+                    time-edit := LineEdit {
                         text <=> root.time-text;
+                        placeholder-text: "HH:MM";
+                        input-type: InputType.number;
                         horizontal-stretch: 1;
-                        edited(t) => { root.time-edited(t); }
+                        edited(t) => {
+                            root.time-edited(t);
+                            // The text may have been tidied (colon added), so keep typing at the end.
+                            self.set-selection-offsets(root.time-text.character-count, root.time-text.character-count);
+                        }
                     }
                     Button { text: "Now"; clicked => { root.now(); } }
                 }
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: start;
-                    Button { text: "Today"; checkable: true; checked: root.day-offset == 0; clicked => { root.set-day(0); } }
-                    Button { text: "Tomorrow"; checkable: true; checked: root.day-offset == 1; clicked => { root.set-day(1); } }
-                    Text { text: root.date-label; vertical-alignment: center; font-size: 13px; color: Palette.foreground.with-alpha(0.7); }
+                    Button { text: "Today"; primary: root.day-offset == 0; clicked => { root.set-day(0); } }
+                    Button { text: "Tomorrow"; primary: root.day-offset == 1; clicked => { root.set-day(1); } }
+                    Button {
+                        text: "Pick a date";
+                        primary: root.day-offset != 0 && root.day-offset != 1;
+                        clicked => { root.pick-date(); }
+                    }
                 }
+                Text { text: root.date-label; font-size: 13px; color: Palette.foreground.with-alpha(0.7); }
             }
 
-            if root.suggestions.length > 0: VerticalLayout {
-                spacing: 6px;
-                Text { text: "Where to change"; font-size: 16px; font-weight: 600; color: Palette.foreground; }
-                Text {
-                    text: root.pinned-label != "" ? "Your route: " + root.pinned-label
-                        : "Nothing pinned: Plan compares every option below. Tap options to pin them in order.";
-                    wrap: word-wrap;
-                    font-size: 13px;
-                    color: Palette.foreground.with-alpha(0.75);
-                }
-                for s[i] in root.suggestions: Chip {
-                    text: s.label;
-                    number: s.pinned;
-                    clicked => { root.toggle(i); }
-                }
-                if root.pinned-label != "": HorizontalLayout {
-                    alignment: start;
-                    Button { text: "Clear pinned changes"; clicked => { root.clear-pins(); } }
-                }
-            }
+            if root.options-note != "": Text { text: root.options-note; wrap: word-wrap; font-size: 13px; color: Palette.foreground.with-alpha(0.75); }
 
             Button {
                 text: "Plan";
@@ -507,5 +470,22 @@ export component AppWindow inherits Window {
             text: "Close";
             clicked => { root.map-full = false; }
         }
+    }
+
+    public function pick-date() {
+        root.open-date-picker();
+        date-popup.show();
+    }
+
+    date-popup := DatePickerPopup {
+        x: (root.width - self.width) / 2;
+        y: max(root.top-inset, (root.height - self.height) / 2);
+        title: "Travel date";
+        date: { year: root.picker-year, month: root.picker-month, day: root.picker-day };
+        accepted(d) => {
+            root.date-picked(d.year, d.month, d.day);
+            date-popup.close();
+        }
+        canceled => { date-popup.close(); }
     }
 }

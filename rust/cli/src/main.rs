@@ -84,7 +84,7 @@ fn main() {
     let planner = Planner::new(tt);
     let t1 = Instant::now();
     let rows: Vec<RouteOption> = match via {
-        None => planner.compare(from, to, time, None, 45),
+        None => planner.compare(from, to, time, None, trainplanner_core::planner::REASONABLE_EXTRA_MINUTES),
         Some(spec) => {
             let pinned: Vec<Interchange> = spec
                 .split(';')

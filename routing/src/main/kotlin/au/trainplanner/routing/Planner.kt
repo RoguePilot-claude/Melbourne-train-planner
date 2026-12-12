@@ -34,6 +34,9 @@ data class RouteOption(
     val sameAsFastest: Boolean = false,
 )
 
+/** How much later than the fastest trip a change option may arrive and still be shown. */
+const val REASONABLE_EXTRA_MINUTES = 30
+
 class Planner(private val tt: Timetable) {
     private val router = ConnectionScanRouter(tt)
 
@@ -103,28 +106,25 @@ class Planner(private val tt: Timetable) {
     }
 
     /**
-     * The comparison the app shows: the overall fastest trip first, then one row per
-     * suggested change, sorted by arrival time. Rows that turn out identical to each other
-     * are merged; a row identical to the fastest trip stays, flagged, so it's still visible.
-     * Switch-line suggestions (kind 3) that find no trip, or arrive more than
-     * [maxExtraMinutes] after the fastest, are dropped to keep the list short.
+     * The comparison the app shows: the overall fastest trip first, then one row per place
+     * to change that works, sorted by arrival time. A change that finds no trip, or arrives
+     * more than [maxExtraMinutes] after the fastest, is left out. Rows that turn out
+     * identical to each other are merged; a row identical to the fastest trip stays,
+     * flagged, so the station it changes at is still named.
      */
     fun compare(
         origin: Int,
         destination: Int,
         departAfter: Seconds,
         interchanges: List<Interchange> = suggestInterchanges(origin, destination),
-        maxExtraMinutes: Int = 45,
+        maxExtraMinutes: Int = REASONABLE_EXTRA_MINUTES,
     ): List<RouteOption> {
         val bestJourney = fastest(origin, destination, departAfter)
         val best = RouteOption("Fastest", emptyList(), bestJourney)
         val limit = bestJourney?.let { it.arrival + maxExtraMinutes * 60 }
         val rows = interchanges
             .map { RouteOption(it.label(tt), listOf(it), via(origin, destination, departAfter, it)) }
-            .filter { row ->
-                val ic = row.interchanges.single()
-                ic.boardLine == null || (row.journey != null && (limit == null || row.journey.arrival <= limit))
-            }
+            .filter { row -> row.journey != null && (limit == null || row.journey.arrival <= limit) }
             .sortedWith(
                 compareBy<RouteOption, Int?>(nullsLast()) { it.journey?.arrival }
                     .thenBy { it.journey?.changes }

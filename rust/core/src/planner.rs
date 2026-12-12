@@ -66,6 +66,9 @@ pub struct RouteOption {
     pub same_as_fastest: bool,
 }
 
+/// How much later than the fastest trip a change option may arrive and still be shown.
+pub const REASONABLE_EXTRA_MINUTES: i32 = 30;
+
 pub struct Planner<'a> {
     tt: &'a Timetable,
     router: Router<'a>,
@@ -149,9 +152,10 @@ impl<'a> Planner<'a> {
         out
     }
 
-    /// Fastest first, then one row per suggested change sorted by arrival then changes.
-    /// Identical rows are merged; a row identical to the fastest stays, flagged. Line-switch
-    /// suggestions that find nothing or arrive more than `max_extra_minutes` late are dropped.
+    /// Fastest first, then one row per place to change that works: sorted by arrival then
+    /// changes. A change that finds no trip, or arrives more than `max_extra_minutes` after
+    /// the fastest, is left out. Identical rows are merged; a row identical to the fastest
+    /// stays, flagged, so the station it changes at is still named.
     pub fn compare(
         &self,
         origin: u32,
@@ -170,10 +174,7 @@ impl<'a> Planner<'a> {
                 let journey = self.via(origin, destination, depart_after, std::slice::from_ref(&ic));
                 RouteOption { label: ic.label(tt), interchanges: vec![ic], journey, same_as_fastest: false }
             })
-            .filter(|row| {
-                row.interchanges[0].board_line.is_none()
-                    || row.journey.as_ref().is_some_and(|j| limit.is_none_or(|l| j.arrival() <= l))
-            })
+            .filter(|row| row.journey.as_ref().is_some_and(|j| limit.is_none_or(|l| j.arrival() <= l)))
             .collect();
         // Ties go by label, so the order never depends on hash iteration.
         rows.sort_by(|a, b| {
@@ -399,6 +400,22 @@ mod tests {
             .and_then(|r| r.journey.clone())
             .unwrap();
         assert_eq!((sl.arrival(), sl.changes()), (hm(8, 59), 1));
+    }
+
+    #[test]
+    fn comparison_only_lists_changes_that_arrive_in_reasonable_time() {
+        let tt = westall_network();
+        let p = Planner::new(&tt);
+        let labels = |limit| -> Vec<String> {
+            let rows = p.compare(id("Westall"), id("Upfield"), hm(7, 58), None, limit);
+            assert!(rows.iter().all(|r| r.journey.is_some()), "every row is a trip that works");
+            rows.into_iter().map(|r| r.label).collect()
+        };
+        // The fastest arrives 08:59; the Town Hall walk catches a later Upfield train (09:19).
+        let town_hall = "Change at Town Hall, walk to Flinders Street".to_string();
+        assert!(labels(REASONABLE_EXTRA_MINUTES).contains(&town_hall));
+        assert!(!labels(15).contains(&town_hall), "20 minutes later is past a 15 minute limit");
+        assert!(labels(15).contains(&"Change at Caulfield, Frankston train".to_string()));
     }
 
     #[test]

@@ -7,13 +7,13 @@ import androidx.lifecycle.viewModelScope
 import au.trainplanner.app.BuildConfig
 import au.trainplanner.app.TrainPlannerApp
 import au.trainplanner.app.data.importer.ImportProgress
-import au.trainplanner.routing.Interchange
 import au.trainplanner.routing.JourneyMap
 import au.trainplanner.routing.Planner
 import au.trainplanner.routing.RouteOption
 import au.trainplanner.routing.Station
 import au.trainplanner.routing.Timetable
-import au.trainplanner.routing.label
+import au.trainplanner.routing.enteredTime
+import au.trainplanner.routing.timeEntry
 import au.trainplanner.routing.toMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,9 +29,6 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.util.Date
 
-/** A suggested change with the text shown on its chip. */
-data class Suggestion(val interchange: Interchange, val label: String)
-
 data class PlannerUiState(
     val feedSummary: String = "No timetable loaded yet",
     val busy: String? = null,
@@ -43,26 +40,26 @@ data class PlannerUiState(
     val origin: Station? = null,
     val destination: Station? = null,
     val date: LocalDate = LocalDate.now(),
-    val time: LocalTime = LocalTime.now().withSecond(0).withNano(0),
-    val suggestions: List<Suggestion> = emptyList(),
-    /** Changes the user pinned, in travel order. Empty means "compare all suggestions". */
-    val pinned: List<Interchange> = emptyList(),
+    /** What is in the leave-time box; it only counts as a time once it reads like "08:30". */
+    val timeText: String = clock(LocalTime.now()),
+    /** First and last day the timetable has trains for, once one is loaded. */
+    val firstDay: LocalDate? = null,
+    val lastDay: LocalDate? = null,
     val results: List<RouteOption> = emptyList(),
     /** Which of [results] is drawn on the map. */
     val selected: Int = 0,
     /** The selected option's journey, ready to draw; null while there is none. */
     val map: JourneyMap? = null,
     val timetable: Timetable? = null,
-) {
-    val pinnedLabel: String? get() = timetable?.let { tt -> pinned.takeIf { it.isNotEmpty() }?.label(tt) }
-}
+)
+
+private fun clock(t: LocalTime) = "%02d:%02d".format(t.hour, t.minute)
 
 class PlannerViewModel(app: Application) : AndroidViewModel(app) {
     private val deps = app as TrainPlannerApp
     private val _state = MutableStateFlow(PlannerUiState())
     /** The day being loaded; a newer request cancels it so a slow older day can't win. */
     private var loadJob: Job? = null
-    private var suggestJob: Job? = null
     val state: StateFlow<PlannerUiState> = _state
 
     init {
@@ -113,7 +110,13 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
             val range = if (info.firstDayEpoch != null && info.lastDayEpoch != null) {
                 ", covers ${LocalDate.ofEpochDay(info.firstDayEpoch)} to ${LocalDate.ofEpochDay(info.lastDayEpoch)}"
             } else ""
-            _state.update { it.copy(feedSummary = "Timetable loaded $stamp$range") }
+            _state.update {
+                it.copy(
+                    feedSummary = "Timetable loaded $stamp$range",
+                    firstDay = info.firstDayEpoch?.let(LocalDate::ofEpochDay),
+                    lastDay = info.lastDayEpoch?.let(LocalDate::ofEpochDay),
+                )
+            }
             startLoad(_state.value.date)
         }
     }
@@ -137,11 +140,8 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
                     stations = tt.stations.filter { it.index in served }.sortedBy { it.name },
                     origin = same(s.origin),
                     destination = same(s.destination),
-                    // Station indexes can change between days, so pinned changes are cleared.
-                    pinned = emptyList(),
                 )
             }
-            updateSuggestions()
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -152,58 +152,30 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setOrigin(station: Station) {
-        _state.update { it.copy(origin = station, results = emptyList(), pinned = emptyList()) }
-        updateSuggestions()
-    }
+    fun setOrigin(station: Station) = _state.update { it.copy(origin = station, results = emptyList()) }
 
-    fun setDestination(station: Station) {
-        _state.update { it.copy(destination = station, results = emptyList(), pinned = emptyList()) }
-        updateSuggestions()
-    }
+    fun setDestination(station: Station) = _state.update { it.copy(destination = station, results = emptyList()) }
 
-    fun swap() {
-        _state.update { it.copy(origin = it.destination, destination = it.origin, results = emptyList(), pinned = emptyList()) }
-        updateSuggestions()
-    }
+    fun swap() = _state.update { it.copy(origin = it.destination, destination = it.origin, results = emptyList()) }
 
-    fun setTime(time: LocalTime) = _state.update { it.copy(time = time) }
+    /** Tidies each edit of the leave-time box: digits only, colon added after the hour. */
+    fun editTime(input: String) = _state.update { it.copy(timeText = timeEntry(it.timeText, input)) }
+
+    fun now() {
+        _state.update { it.copy(timeText = clock(LocalTime.now())) }
+        if (_state.value.date != LocalDate.now()) setDate(LocalDate.now())
+    }
 
     fun setDate(date: LocalDate) {
-        _state.update { it.copy(date = date, results = emptyList()) }
-        startLoad(date)
-    }
-
-    /** Tapping a suggestion pins it (added at the end) or unpins it. */
-    fun toggle(ic: Interchange) = _state.update {
-        it.copy(pinned = if (ic in it.pinned) it.pinned - ic else it.pinned + ic)
-    }
-
-    /** Pin a change at any station, optionally onto a given line. */
-    fun addChange(station: Station, line: String?) = _state.update {
-        it.copy(pinned = it.pinned + Interchange(station.index, station.index, line))
-    }
-
-    fun clearPinned() = _state.update { it.copy(pinned = emptyList()) }
-
-    /** Lines whose trains leave [station], for the "onto which line" chips. */
-    fun linesAt(station: Station): List<String> =
-        _state.value.timetable?.linesAt(station.index)?.sorted().orEmpty()
-
-    private fun updateSuggestions() {
         val s = _state.value
-        val tt = s.timetable ?: return
-        val o = s.origin ?: return
-        val d = s.destination ?: return
-        suggestJob?.cancel()
-        suggestJob = viewModelScope.launch {
-            val list = withContext(Dispatchers.Default) {
-                Planner(tt).suggestInterchanges(o.index, d.index)
-                    .map { Suggestion(it, it.label(tt)) }
-                    .sortedWith(compareBy({ it.interchange.boardLine != null }, { it.label }))
+        if ((s.firstDay != null && date < s.firstDay) || (s.lastDay != null && date > s.lastDay)) {
+            _state.update {
+                it.copy(error = "The timetable has trains from ${s.firstDay} to ${s.lastDay}. Pick a day in that range, or download a newer timetable.")
             }
-            _state.update { it.copy(suggestions = list) }
+            return
         }
+        _state.update { it.copy(date = date, results = emptyList(), error = null) }
+        startLoad(date)
     }
 
     fun plan() {
@@ -211,25 +183,15 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
         val tt = s.timetable ?: return
         val o = s.origin ?: return
         val d = s.destination ?: return
-        val departAfter = s.time.toSecondOfDay()
+        val departAfter = enteredTime(s.timeText) ?: run {
+            _state.update { it.copy(error = "Type the leave time as four digits, like 0830 for 08:30") }
+            return
+        }
         viewModelScope.launch {
             _state.update { it.copy(busy = "Planning…", error = null) }
-            val rows = withContext(Dispatchers.Default) {
-                val planner = Planner(tt)
-                if (s.pinned.isEmpty()) {
-                    planner.compare(o.index, d.index, departAfter)
-                } else {
-                    val fastest = planner.fastest(o.index, d.index, departAfter)
-                    val pinned = planner.via(o.index, d.index, departAfter, s.pinned)
-                    listOf(
-                        RouteOption("Fastest", emptyList(), fastest),
-                        RouteOption(
-                            s.pinned.label(tt), s.pinned, pinned,
-                            sameAsFastest = pinned != null && pinned.legs == fastest?.legs,
-                        ),
-                    )
-                }
-            }
+            // The fastest trip, then every place to change that gets there within
+            // REASONABLE_EXTRA_MINUTES of it.
+            val rows = withContext(Dispatchers.Default) { Planner(tt).compare(o.index, d.index, departAfter) }
             val first = rows.indexOfFirst { it.journey != null }.coerceAtLeast(0)
             _state.update { it.copy(results = rows, busy = null, selected = first, map = null) }
             showOnMap(first)

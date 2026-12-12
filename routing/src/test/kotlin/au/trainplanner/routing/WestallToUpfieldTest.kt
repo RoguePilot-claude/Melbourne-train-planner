@@ -136,6 +136,18 @@ class WestallToUpfieldTest {
     }
 
     @Test
+    fun `comparison only lists changes that work within a reasonable time`() {
+        val rows = planner.compare(westall, upfield, leave)
+        val fastest = assertNotNull(rows.first().journey).arrival
+        assertTrue(rows.all { it.journey != null }, "every row is a trip that works")
+        assertTrue(rows.all { it.journey!!.arrival <= fastest + REASONABLE_EXTRA_MINUTES * 60 })
+        // A tighter limit keeps only the options that arrive with the fastest.
+        val tight = planner.compare(westall, upfield, leave, maxExtraMinutes = 0)
+        assertTrue(tight.all { it.journey!!.arrival == fastest })
+        assertTrue(tight.size < rows.size, rows.map { it.label + " " + it.journey?.arrival }.toString())
+    }
+
+    @Test
     fun `a pinned line can't be dodged by walking away first`() {
         // Before the fix, "board an Upfield train at Town Hall" walked to Flinders Street and
         // caught one there. No Upfield train leaves Town Hall, so there is no such trip.

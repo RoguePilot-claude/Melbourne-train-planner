@@ -11,8 +11,9 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use trainplanner_core::map::{JourneyMap, MapLegKind, MapStopRole, TrackShapes, View};
-use trainplanner_core::session::{OptionView, PinSpec, Session};
-use trainplanner_core::{clock, parse_clock, Date, Feed};
+use trainplanner_core::planner::REASONABLE_EXTRA_MINUTES;
+use trainplanner_core::session::{OptionView, Session};
+use trainplanner_core::{clock, entered_time, time_entry, Date as Day, Feed};
 
 slint::include_modules!();
 
@@ -33,12 +34,12 @@ fn android_main(app: slint::android::AndroidApp) {
 }
 
 /// Local date and time from the phone's time zone (bionic's localtime reads it).
-fn local_now() -> (Date, i32) {
+fn local_now() -> (Day, i32) {
     unsafe {
         let t = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
         libc::localtime_r(&t, &mut tm);
-        let date = Date::from_ymd(tm.tm_year + 1900, (tm.tm_mon + 1) as u32, tm.tm_mday as u32);
+        let date = Day::from_ymd(tm.tm_year + 1900, (tm.tm_mon + 1) as u32, tm.tm_mday as u32);
         (date, tm.tm_hour * 3600 + tm.tm_min * 60)
     }
 }
@@ -47,7 +48,8 @@ struct App {
     session: Session,
     data_dir: PathBuf,
     external_dir: Option<PathBuf>,
-    suggestions: Vec<PinSpec>,
+    /// The leave-time box as it was after the last edit, to tell typing from deleting.
+    time_text: String,
     /// The map of each option in the last plan, and which one is shown.
     maps: Vec<(String, Option<JourneyMap>)>,
     selected: usize,
@@ -72,13 +74,14 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
         session: Session::default(),
         data_dir,
         external_dir,
-        suggestions: Vec::new(),
+        time_text: clock(now),
         maps: Vec::new(),
         selected: 0,
         view: View::new(0.0, 0.0),
         fit_pending: false,
     }));
     refresh_date_label(&ui);
+    ui.set_options_note(format!("Plan compares the fastest trip with every place to change that gets you there within {REASONABLE_EXTRA_MINUTES} minutes of it.").into());
 
     // Load the saved timetable in the background.
     {
@@ -129,7 +132,6 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
         let date = selected_date(&ui);
         let m = a.lock().unwrap().session.search(date, &text, 6);
         ui.set_from_matches(strings(m));
-        refresh_suggestions(&ui, &a);
     });
     let weak = ui.as_weak();
     let a = app.clone();
@@ -138,69 +140,78 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
         let date = selected_date(&ui);
         let m = a.lock().unwrap().session.search(date, &text, 6);
         ui.set_to_matches(strings(m));
-        refresh_suggestions(&ui, &a);
     });
     let weak = ui.as_weak();
-    let a = app.clone();
     ui.on_from_picked(move |name| {
         let ui = weak.unwrap();
         ui.set_from_text(name);
         ui.set_from_matches(strings(vec![]));
-        refresh_suggestions(&ui, &a);
     });
     let weak = ui.as_weak();
-    let a = app.clone();
     ui.on_to_picked(move |name| {
         let ui = weak.unwrap();
         ui.set_to_text(name);
         ui.set_to_matches(strings(vec![]));
-        refresh_suggestions(&ui, &a);
     });
     let weak = ui.as_weak();
-    let a = app.clone();
     ui.on_swap(move || {
         let ui = weak.unwrap();
         let (f, t) = (ui.get_from_text(), ui.get_to_text());
         ui.set_from_text(t);
         ui.set_to_text(f);
-        a.lock().unwrap().session.pins.clear();
-        refresh_suggestions(&ui, &a);
     });
     let weak = ui.as_weak();
+    let a = app.clone();
     ui.on_now(move || {
         let ui = weak.unwrap();
         let (_, now) = local_now();
+        a.lock().unwrap().time_text = clock(now);
         ui.set_time_text(clock(now).into());
         ui.set_day_offset(0);
         refresh_date_label(&ui);
     });
     let weak = ui.as_weak();
-    let a = app.clone();
     ui.on_set_day(move |d| {
         let ui = weak.unwrap();
         ui.set_day_offset(d);
         refresh_date_label(&ui);
-        refresh_suggestions(&ui, &a);
     });
-    ui.on_time_edited(|_| {});
+    let weak = ui.as_weak();
+    ui.on_open_date_picker(move || {
+        let ui = weak.unwrap();
+        let (y, m, d) = selected_date(&ui).ymd();
+        ui.set_picker_year(y);
+        ui.set_picker_month(m as i32);
+        ui.set_picker_day(d as i32);
+    });
     let weak = ui.as_weak();
     let a = app.clone();
-    ui.on_toggle(move |i| {
+    ui.on_date_picked(move |y, m, d| {
         let ui = weak.unwrap();
-        {
-            let mut g = a.lock().unwrap();
-            if let Some(p) = g.suggestions.get(i as usize).cloned() {
-                g.session.toggle(p);
+        if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+            return;
+        }
+        let date = Day::from_ymd(y, m as u32, d as u32);
+        if let Some((first, last)) = a.lock().unwrap().session.date_range() {
+            if date < first || date > last {
+                ui.set_error(format!("The timetable has trains from {first} to {last}. Pick a day in that range, or download a newer timetable.").into());
+                return;
             }
         }
-        refresh_suggestions(&ui, &a);
+        ui.set_error("".into());
+        ui.set_day_offset(date.0 - local_now().0 .0);
+        refresh_date_label(&ui);
     });
     let weak = ui.as_weak();
     let a = app.clone();
-    ui.on_clear_pins(move || {
+    ui.on_time_edited(move |text| {
         let ui = weak.unwrap();
-        a.lock().unwrap().session.pins.clear();
-        refresh_suggestions(&ui, &a);
+        let mut g = a.lock().unwrap();
+        let tidy = time_entry(&g.time_text, &text);
+        g.time_text = tidy.clone();
+        if tidy != text.as_str() {
+            ui.set_time_text(tidy.into());
+        }
     });
     let weak = ui.as_weak();
     let a = app.clone();
@@ -275,41 +286,25 @@ fn strings(v: Vec<String>) -> ModelRc<SharedString> {
     ModelRc::new(VecModel::from(v.into_iter().map(SharedString::from).collect::<Vec<_>>()))
 }
 
-fn selected_date(ui: &AppWindow) -> Date {
+fn selected_date(ui: &AppWindow) -> Day {
     local_now().0.add_days(ui.get_day_offset())
 }
 
 fn refresh_date_label(ui: &AppWindow) {
     let d = selected_date(ui);
-    ui.set_date_label(format!("{} {}", d.weekday_name(), d).into());
-}
-
-fn refresh_suggestions(ui: &AppWindow, app: &Shared) {
-    let date = selected_date(ui);
-    let mut g = app.lock().unwrap();
-    let from = g.session.resolve(date, &ui.get_from_text());
-    let to = g.session.resolve(date, &ui.get_to_text());
-    let list = match (from, to) {
-        (Some(f), Some(t)) => g.session.suggestions(date, &f, &t),
-        _ => Vec::new(),
+    let offset = ui.get_day_offset();
+    let when = match offset {
+        0 => "today, ".to_string(),
+        1 => "tomorrow, ".to_string(),
+        _ => String::new(),
     };
-    let pins = g.session.pins.clone();
-    let rows: Vec<Suggestion> = list
-        .iter()
-        .map(|(spec, label)| Suggestion {
-            label: label.into(),
-            pinned: pins.iter().position(|p| p == spec).map(|i| i as i32 + 1).unwrap_or(0),
-        })
-        .collect();
-    g.suggestions = list.into_iter().map(|(s, _)| s).collect();
-    ui.set_pinned_label(g.session.pinned_label(date).into());
-    ui.set_suggestions(ModelRc::new(VecModel::from(rows)));
+    ui.set_date_label(format!("{when}{} {}", d.weekday_name(), d).into());
 }
 
 fn plan(ui: &AppWindow, app: &Shared) {
     let date = selected_date(ui);
-    let Some(time) = parse_clock(&ui.get_time_text()) else {
-        ui.set_error("Leave time should look like 08:00".into());
+    let Some(time) = entered_time(&ui.get_time_text()) else {
+        ui.set_error("Type the leave time as four digits, like 0830 for 08:30".into());
         return;
     };
     ui.set_error("".into());
@@ -573,7 +568,6 @@ fn spawn_load(
                     ui.set_ready(true);
                     ui.set_feed_summary(summary.unwrap_or_default().into());
                     ui.set_warnings(strings(warnings));
-                    refresh_suggestions(&ui, &app);
                 }
                 Err(e) => ui.set_error(e.into()),
             }
