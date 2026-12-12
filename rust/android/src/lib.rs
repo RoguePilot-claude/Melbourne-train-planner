@@ -1178,6 +1178,7 @@ fn option_row(v: &OptionView, now: Option<i32>) -> OptionRow {
             Some(now) if v.has_journey => depart_in(v.depart_at, now).into(),
             _ => "".into(),
         },
+        platform: v.platform.into(),
         bus_note: v.bus_note.into(),
         live_summary: v.live_summary.into(),
         live_level: level(v.live_level),
@@ -1205,6 +1206,7 @@ fn option_row(v: &OptionView, now: Option<i32>) -> OptionRow {
                     note: l.note.into(),
                     live: l.live.into(),
                     live_level: level(l.live_level),
+                    platform: l.platform.into(),
                 })
                 .collect::<Vec<_>>(),
         )),

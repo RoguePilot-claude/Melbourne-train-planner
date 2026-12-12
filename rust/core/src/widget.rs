@@ -12,8 +12,8 @@ pub const ROWS: usize = 3;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WidgetView {
     pub title: String,
-    /// One entry per train ("08:00 → 09:26  in 5 min · on time" and the option's name on a
-    /// second line), or a single message when there are no trains to show.
+    /// One entry per train ("08:00 → 09:26  in 5 min · platform 1 · on time" and the
+    /// option's name on a second line), or a single message when there are no trains to show.
     pub rows: Vec<String>,
     pub footer: String,
     /// Whether the way-back button makes sense (a saved trip is shown).
@@ -106,7 +106,8 @@ pub fn widget_view(
                 LiveLevel::OnTime => " · on time".into(),
                 _ => format!(" · {}", v.live_summary.split(". ").next().unwrap_or_default()),
             };
-            format!("{} → {}  {leaves}{news}\n{}", clock(v.depart_at), v.arrive, v.label)
+            let platform = if v.platform.is_empty() { String::new() } else { format!(" · platform {}", v.platform) };
+            format!("{} → {}  {leaves}{platform}{news}\n{}", clock(v.depart_at), v.arrive, v.label)
         })
         .collect();
     let live_text = match live_state {

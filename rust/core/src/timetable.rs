@@ -741,6 +741,7 @@ pub fn build_with(feed: &Feed, date: Date, links: &[WalkingLink], modes: &[Mode]
             }
             let t = trips.len() as u32;
             let head_trip = &feed.trips[head as usize];
+            let is_train = feed.routes[head_trip.route as usize].mode == Mode::Train;
             let id = chain.iter().map(|&c| feed.trips[c as usize].id.as_str()).collect::<Vec<_>>().join("+");
             trips.push(TripInfo {
                 gtfs_id: if offset == 0 { id } else { format!("{id}@prev") },
@@ -756,7 +757,8 @@ pub fn build_with(feed: &Feed, date: Date, links: &[WalkingLink], modes: &[Mode]
                     arrival: b.arrival + offset,
                     trip: t,
                     line,
-                    platforms: [platform_of(a.stop), platform_of(b.stop)],
+                    // Platform numbers are for trains: tram and bus stop codes aren't platforms.
+                    platforms: if is_train { [platform_of(a.stop), platform_of(b.stop)] } else { [0, 0] },
                 });
             }
         }

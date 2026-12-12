@@ -11,6 +11,7 @@ export struct LegRow {
     note: string,
     live: string,
     live-level: int, // 0 nothing known, 1 on time, 2 late or early, 3 cancelled or a missed change
+    platform: string, // the platform this train leaves from, or empty
 }
 
 export struct AlertRow {
@@ -28,6 +29,7 @@ export struct OptionRow {
     fastest: bool,
     has-journey: bool,
     depart-in: string,
+    platform: string, // the platform the first train leaves from, or empty
     bus-note: string,
     live-summary: string,
     live-level: int,
@@ -672,6 +674,7 @@ export component AppWindow inherits Window {
                                 VerticalLayout {
                                     horizontal-stretch: 1;
                                     Text { text: r.label; wrap: word-wrap; font-size: 12px; font-weight: r.fastest ? 600 : 400; color: Palette.foreground; }
+                                    if r.platform != "": Text { text: "Platform " + r.platform; font-size: 11px; color: Palette.foreground.with-alpha(0.7); }
                                     if r.bus-note != "": Text { text: "Replacement bus"; font-size: 11px; font-weight: 600; color: Tone.bus; }
                                     if r.live-level >= 2 || r.alerts.length > 0: Text {
                                         text: r.live-level == 3 ? "⚠ Disruption" : r.live-level == 2 ? "Running late" : "⚠ Alerts";
@@ -706,7 +709,12 @@ export component AppWindow inherits Window {
                                 alignment: center;
                                 if r.fastest: Text { text: "Fastest"; font-size: 12px; font-weight: 600; color: Palette.accent-background; }
                                 Text { text: r.label; font-size: 15px; font-weight: 600; wrap: word-wrap; color: Palette.foreground; }
-                                if r.depart-in != "": Text { text: r.depart-in; font-size: 12px; color: Palette.foreground.with-alpha(0.75); }
+                                if r.depart-in != "" || r.platform != "": Text {
+                                    text: r.depart-in != "" && r.platform != "" ? r.depart-in + " from platform " + r.platform
+                                        : r.depart-in != "" ? r.depart-in : "From platform " + r.platform;
+                                    font-size: 12px;
+                                    color: Palette.foreground.with-alpha(0.75);
+                                }
                             }
                             VerticalLayout {
                                 alignment: start;
@@ -783,11 +791,20 @@ export component AppWindow inherits Window {
                                 if l.kind == "bus": HorizontalLayout { alignment: start; Pill { text: "REPLACEMENT BUS"; tone: Tone.bus; } }
                                 if l.kind == "tram": HorizontalLayout { alignment: start; Pill { text: "TRAM"; tone: Tone.tram; } }
                                 if l.kind == "busroute": HorizontalLayout { alignment: start; Pill { text: "BUS"; tone: Tone.bus; } }
-                                Text {
-                                    text: l.title;
-                                    wrap: word-wrap;
-                                    font-weight: l.kind == "walk" ? 400 : 600;
-                                    color: l.kind == "bus" ? Tone.bus : Palette.foreground;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: l.title;
+                                        wrap: word-wrap;
+                                        font-weight: l.kind == "walk" ? 400 : 600;
+                                        color: l.kind == "bus" ? Tone.bus : Palette.foreground;
+                                    }
+                                    // Where to board, easy to spot when changing trains.
+                                    if l.platform != "": VerticalLayout {
+                                        alignment: start;
+                                        Pill { text: "Platform " + l.platform; tone: Palette.accent-background; }
+                                    }
                                 }
                                 Text { text: l.detail; wrap: word-wrap; font-size: 13px; color: Palette.foreground.with-alpha(0.8); }
                                 if l.note != "": Text { text: l.note; wrap: word-wrap; font-size: 13px; color: Palette.accent-background; }

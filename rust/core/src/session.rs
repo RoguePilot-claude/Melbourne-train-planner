@@ -22,6 +22,8 @@ pub struct LegView {
     /// What the live feed says about this leg ("Running about 4 min late"), if anything.
     pub live: String,
     pub live_level: LiveLevel,
+    /// The platform this train leaves from ("1", "2A"), empty when not known or not a train.
+    pub platform: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -36,6 +38,8 @@ pub struct OptionView {
     pub has_journey: bool,
     /// When the first leg leaves, as seconds after midnight (for "leaves in 5 min").
     pub depart_at: Seconds,
+    /// The platform the first train leaves from, empty when not known.
+    pub platform: String,
     /// "Uses a replacement bus" style warning, empty when the trip is all trains.
     pub bus_note: String,
     pub live_summary: String,
@@ -239,6 +243,7 @@ impl Session {
                     v.wait = (j.wait_seconds() / 60).to_string();
                     v.walk = (j.walk_seconds() / 60).to_string();
                     v.legs = j.legs.iter().map(|l| leg_view(tt, l)).collect();
+                    v.platform = v.legs.iter().find(|l| l.kind != "walk").map(|l| l.platform.clone()).unwrap_or_default();
                     v.depart_at = j.departure();
                     let buses = replacement_buses(tt, j);
                     if !buses.is_empty() {
@@ -323,13 +328,15 @@ fn leg_view(tt: &Timetable, leg: &Leg) -> LegView {
                 ),
                 detail: format!(
                     "{} → {}, arrive {} ({} stop{})",
-                    with_platform(&tt.station(from).name, platforms.0),
+                    // The boarding platform is shown on its own, beside the title.
+                    tt.station(from).name,
                     with_platform(&tt.station(to).name, platforms.1),
                     clock(end),
                     stops,
                     if stops == 1 { "" } else { "s" }
                 ),
                 note,
+                platform: platforms.0.unwrap_or_default().to_string(),
                 ..Default::default()
             }
         }
@@ -440,7 +447,9 @@ pub(crate) mod tests {
         s.set_feed(Arc::new(f));
         let d = Date::from_ymd(2026, 12, 14);
         let rows = s.plan(d, "Westall", "Upfield", 7 * 3600 + 55 * 60).unwrap();
-        assert!(rows[0].legs[0].detail.starts_with("Westall (platform 2) → Arden, arrive"), "{:?}", rows[0].legs[0]);
+        assert!(rows[0].legs[0].detail.starts_with("Westall → Arden, arrive"), "{:?}", rows[0].legs[0]);
+        assert_eq!(rows[0].legs[0].platform, "2");
+        assert_eq!(rows[0].platform, "2");
         assert!(!s.planned_live());
         // The Upfield train cancelled: planned on live times, no trip gets there.
         let mut live = crate::live::LiveFeed::default();
