@@ -1,7 +1,7 @@
 // Melbourne train planner, Rust + Slint. One scrolling page, like the Kotlin app:
 // timetable status, From/To with type-ahead, leave date and time, comparison.
 
-import { Button, LineEdit, ScrollView, ProgressIndicator, Palette, DatePickerPopup } from "std-widgets.slint";
+import { Button, ComboBox, LineEdit, ScrollView, ProgressIndicator, Palette, DatePickerPopup } from "std-widgets.slint";
 
 export struct LegRow {
     kind: string, // "ride", "bus" (a replacement bus) or "walk"
@@ -117,21 +117,25 @@ component Card inherits Rectangle {
     border-radius: 12px;
 }
 
-// One setting: its name and current choice; tapping it moves to the next choice.
-component SettingRow inherits Rectangle {
+// One setting as a dropdown: tapping it lists every choice.
+component SettingChoice inherits Rectangle {
     in property <string> title;
-    in property <string> value;
-    callback clicked();
-    background: ta.pressed ? Palette.alternate-background.darker(0.05) : Palette.alternate-background;
+    in property <[string]> choices;
+    in-out property <int> index;
+    callback chosen(int);
+    background: Palette.alternate-background;
     border-radius: 12px;
-    min-height: 56px;
     VerticalLayout {
         padding: 12px;
-        spacing: 2px;
+        spacing: 6px;
         Text { text: root.title; font-weight: 600; color: Palette.foreground; }
-        Text { text: root.value; font-size: 13px; wrap: word-wrap; color: Palette.accent-background; }
+        ComboBox {
+            min-height: 48px;
+            model: root.choices;
+            current-index <=> root.index;
+            selected => { root.chosen(self.current-index); }
+        }
     }
-    ta := TouchArea { clicked => { root.clicked(); } }
 }
 
 // The selected journey over the whole train network (grey), drawn from the timetable's
@@ -386,10 +390,14 @@ export component AppWindow inherits Window {
     in-out property <bool> key-editing;
     in-out property <string> key-text;
     // Settings tab: what each planning setting is set to, in words.
-    in property <string> setting-cutoff;
-    in property <string> setting-change;
-    in property <string> setting-walk;
-    in property <bool> live-auto: true;
+    // The Settings tab's choices, in the order of the core's choice lists, and the chosen one.
+    in property <[string]> cutoff-choices;
+    in property <[string]> change-choices;
+    in property <[string]> walk-choices;
+    in-out property <int> cutoff-index;
+    in-out property <int> change-index;
+    in-out property <int> walk-index;
+    in-out property <int> live-auto-index;
 
     callback download();
     callback import-local();
@@ -419,7 +427,7 @@ export component AppWindow inherits Window {
     callback clear-key();
     // Steps a setting to its next choice: 0 change options, 1 change time, 2 walking pace,
     // 3 live updates on or off.
-    callback setting-step(int);
+    callback setting-choose(int, int);
 
     property <length> tabs-height: 56px;
     property <bool> popup-open;
@@ -880,31 +888,33 @@ export component AppWindow inherits Window {
                 }
 
                 Text { text: "Planning"; font-size: 16px; font-weight: 600; color: Palette.foreground; }
-                SettingRow {
-                    title: "Change options";
-                    value: root.setting-cutoff;
-                    clicked => { root.setting-step(0); }
+                SettingChoice {
+                    title: "Show change options up to";
+                    choices: root.cutoff-choices;
+                    index <=> root.cutoff-index;
+                    chosen(i) => { root.setting-choose(0, i); }
                 }
-                SettingRow {
+                SettingChoice {
                     title: "Time to change trains";
-                    value: root.setting-change;
-                    clicked => { root.setting-step(1); }
+                    choices: root.change-choices;
+                    index <=> root.change-index;
+                    chosen(i) => { root.setting-choose(1, i); }
                 }
-                SettingRow {
+                SettingChoice {
                     title: "Walking pace";
-                    value: root.setting-walk;
-                    clicked => { root.setting-step(2); }
+                    choices: root.walk-choices;
+                    index <=> root.walk-index;
+                    chosen(i) => { root.setting-choose(2, i); }
                 }
                 Text { text: "Live info"; font-size: 16px; font-weight: 600; color: Palette.foreground; }
-                SettingRow {
+                SettingChoice {
                     title: "Update by itself";
-                    value: root.live-auto
-                        ? "On: every 2 minutes for an hour after you plan"
-                        : "Off: only when you plan or tap Refresh";
-                    clicked => { root.setting-step(3); }
+                    choices: ["On, every 2 min for an hour", "Off, only on Plan or Refresh"];
+                    index <=> root.live-auto-index;
+                    chosen(i) => { root.setting-choose(3, i); }
                 }
                 Text {
-                    text: "Tap a setting to step through its choices. Changes apply the next time you plan.";
+                    text: "Tap a setting to see all its choices. Changes apply the next time you plan.";
                     font-size: 12px;
                     wrap: word-wrap;
                     color: Palette.foreground.with-alpha(0.7);

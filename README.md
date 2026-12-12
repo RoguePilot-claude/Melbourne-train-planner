@@ -151,8 +151,8 @@ With a key, both apps also:
 
 ### Settings tab
 
-Both apps have a **Settings** tab with the live API key and these choices (tap one to
-step through them; planning choices apply the next time you plan):
+Both apps have a **Settings** tab with the live API key and these choices, each a
+dropdown that lists all its choices (planning choices apply the next time you plan):
 
 - **Change options**: show changes up to 15, 30, 45 or 60 minutes slower than the fastest.
 - **Time to change trains**: the timetable's minimum, or 2 or 5 minutes more.

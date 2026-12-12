@@ -72,6 +72,7 @@ import au.trainplanner.routing.Favourites
 import au.trainplanner.routing.Leg
 import au.trainplanner.routing.LiveLevel
 import au.trainplanner.routing.OptionLive
+import au.trainplanner.routing.PlanSettings
 import au.trainplanner.routing.isBus
 import au.trainplanner.routing.replacementBuses
 import au.trainplanner.routing.RouteOption
@@ -656,31 +657,41 @@ private fun SettingsTab(state: PlannerUiState, vm: PlannerViewModel) {
         item { LiveCard(state.liveStatus, state.liveKeySet, state.liveBusy, vm::refreshLive, vm::saveLiveKey, vm::clearLiveKey) }
         item { Text("Planning", style = MaterialTheme.typography.titleMedium) }
         item {
-            SettingRow("Change options", "Show changes up to ${s.cutoffMinutes} minutes slower than the fastest trip") { vm.stepSetting(0) }
+            SettingChoice(
+                "Show change options up to",
+                PlanSettings.CUTOFF_CHOICES.map { "$it minutes slower than the fastest" },
+                PlanSettings.CUTOFF_CHOICES.indexOf(s.cutoffMinutes),
+            ) { vm.chooseSetting(0, it) }
         }
         item {
-            SettingRow(
+            SettingChoice(
                 "Time to change trains",
-                if (s.extraChangeMinutes == 0) "The timetable's own minimum (usually 3 minutes)"
-                else "${s.extraChangeMinutes} minutes more than the timetable's minimum",
-            ) { vm.stepSetting(1) }
+                PlanSettings.EXTRA_CHANGE_CHOICES.map {
+                    if (it == 0) "Timetable minimum" else "$it minutes more"
+                },
+                PlanSettings.EXTRA_CHANGE_CHOICES.indexOf(s.extraChangeMinutes),
+            ) { vm.chooseSetting(1, it) }
         }
         item {
-            SettingRow(
+            SettingChoice(
                 "Walking pace",
-                when {
-                    s.walkPercent == 100 -> "Normal, as the timetable gives it"
-                    s.walkPercent <= 125 -> "A bit slower walks (${s.walkPercent}% of the usual time)"
-                    else -> "Much slower walks (${s.walkPercent}% of the usual time)"
+                PlanSettings.WALK_CHOICES.map {
+                    when {
+                        it == 100 -> "Normal"
+                        it <= 125 -> "A bit slower ($it% of the time)"
+                        else -> "Much slower ($it% of the time)"
+                    }
                 },
-            ) { vm.stepSetting(2) }
+                PlanSettings.WALK_CHOICES.indexOf(s.walkPercent),
+            ) { vm.chooseSetting(2, it) }
         }
         item { Text("Live info", style = MaterialTheme.typography.titleMedium) }
         item {
-            SettingRow(
+            SettingChoice(
                 "Update by itself",
-                if (s.liveAuto) "On: every 2 minutes for an hour after you plan" else "Off: only when you plan or tap Refresh",
-            ) { vm.stepSetting(3) }
+                listOf("On, every 2 min for an hour", "Off, only on Plan or Refresh"),
+                if (s.liveAuto) 0 else 1,
+            ) { vm.chooseSetting(3, it) }
         }
         item { Text("Home-screen widget", style = MaterialTheme.typography.titleMedium) }
         item {
@@ -688,14 +699,12 @@ private fun SettingsTab(state: PlannerUiState, vm: PlannerViewModel) {
                 Text("Save a trip to choose which one the widget shows.", style = MaterialTheme.typography.bodySmall)
             } else {
                 val shown = state.widgetTrip.coerceIn(0, state.favourites.size - 1)
-                SettingRow("Trip it shows", state.favourites[shown].title) {
-                    vm.setWidgetTrip((shown + 1) % state.favourites.size)
-                }
+                SettingChoice("Trip it shows", state.favourites.map { it.title }, shown) { vm.setWidgetTrip(it) }
             }
         }
         item {
             Text(
-                "Tap a setting to step through its choices. Planning changes apply the next time you plan.",
+                "Tap a setting to see all its choices. Planning changes apply the next time you plan.",
                 style = MaterialTheme.typography.bodySmall,
             )
         }
@@ -703,13 +712,30 @@ private fun SettingsTab(state: PlannerUiState, vm: PlannerViewModel) {
     }
 }
 
-/** One setting: its name and current choice; tapping it moves to the next choice. */
+/** One setting as a dropdown: tapping it lists every choice, with the current one ticked. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingRow(title: String, value: String, onClick: () -> Unit) {
-    Card(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
-        Column(Modifier.padding(12.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall)
-            Text(value, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+private fun SettingChoice(title: String, choices: List<String>, current: Int, onChoose: (Int) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
+        OutlinedTextField(
+            value = choices.getOrElse(current) { "" },
+            onValueChange = {},
+            readOnly = true,
+            label = { Text(title) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
+            modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable),
+        )
+        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            choices.forEachIndexed { i, choice ->
+                DropdownMenuItem(
+                    text = { Text(if (i == current) "✓  $choice" else choice, fontWeight = if (i == current) FontWeight.SemiBold else null) },
+                    onClick = {
+                        expanded = false
+                        if (i != current) onChoose(i)
+                    },
+                )
+            }
         }
     }
 }

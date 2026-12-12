@@ -289,14 +289,14 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Steps a setting to its next choice: 0 change options, 1 change time, 2 walking pace, 3 live updates. */
-    fun stepSetting(which: Int) {
+    /** Sets a setting to the choice at `index`: 0 change options, 1 change time, 2 walking pace, 3 live updates (0 on, 1 off). */
+    fun chooseSetting(which: Int, index: Int) {
         val old = _state.value.settings
         val s = when (which) {
-            0 -> old.copy(cutoffMinutes = PlanSettings.nextChoice(PlanSettings.CUTOFF_CHOICES, old.cutoffMinutes))
-            1 -> old.copy(extraChangeMinutes = PlanSettings.nextChoice(PlanSettings.EXTRA_CHANGE_CHOICES, old.extraChangeMinutes))
-            2 -> old.copy(walkPercent = PlanSettings.nextChoice(PlanSettings.WALK_CHOICES, old.walkPercent))
-            else -> old.copy(liveAuto = !old.liveAuto)
+            0 -> old.copy(cutoffMinutes = PlanSettings.CUTOFF_CHOICES.getOrElse(index) { old.cutoffMinutes })
+            1 -> old.copy(extraChangeMinutes = PlanSettings.EXTRA_CHANGE_CHOICES.getOrElse(index) { old.extraChangeMinutes })
+            2 -> old.copy(walkPercent = PlanSettings.WALK_CHOICES.getOrElse(index) { old.walkPercent })
+            else -> old.copy(liveAuto = index == 0)
         }
         SettingsStore.save(prefs, s)
         _state.update { it.copy(settings = s) }

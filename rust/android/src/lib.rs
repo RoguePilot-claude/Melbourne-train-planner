@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use trainplanner_core::favourites::{self, Favourite};
 use trainplanner_core::live::{read_feed, LiveFeed, KEY_HEADERS, SERVICE_ALERTS_URL, TRIP_UPDATES_URL, VEHICLE_POSITIONS_URL};
 use trainplanner_core::map::{JourneyMap, MapLegKind, MapStopRole, TrackShapes, View};
-use trainplanner_core::settings::{next_choice, Settings, CUTOFF_CHOICES, EXTRA_CHANGE_CHOICES, WALK_CHOICES};
+use trainplanner_core::settings::{Settings, CUTOFF_CHOICES, EXTRA_CHANGE_CHOICES, WALK_CHOICES};
 use trainplanner_core::session::{OptionView, Session};
 use trainplanner_core::{clock, entered_time, time_entry, Date as Day, Feed};
 
@@ -411,16 +411,16 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
 
     let weak = ui.as_weak();
     let a = app.clone();
-    ui.on_setting_step(move |which| {
+    ui.on_setting_choose(move |which, index| {
         let ui = weak.unwrap();
         let s = {
             let mut g = a.lock().unwrap();
             let mut s = g.session.settings();
             match which {
-                0 => s.cutoff_minutes = next_choice(&CUTOFF_CHOICES, s.cutoff_minutes),
-                1 => s.extra_change_minutes = next_choice(&EXTRA_CHANGE_CHOICES, s.extra_change_minutes),
-                2 => s.walk_percent = next_choice(&WALK_CHOICES, s.walk_percent),
-                _ => s.live_auto = !s.live_auto,
+                0 => s.cutoff_minutes = pick(&CUTOFF_CHOICES, index, s.cutoff_minutes),
+                1 => s.extra_change_minutes = pick(&EXTRA_CHANGE_CHOICES, index, s.extra_change_minutes),
+                2 => s.walk_percent = pick(&WALK_CHOICES, index, s.walk_percent),
+                _ => s.live_auto = index == 0,
             }
             g.session.set_settings(s);
             let _ = std::fs::write(g.data_dir.join(SETTINGS_FILE), s.encode());
@@ -533,24 +533,28 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
     result
 }
 
-/// Puts the settings into words on the Settings tab, and the cut-off on the Trip tab.
+/// The choice at `index` in `choices`, or `current` when the index is out of range.
+fn pick(choices: &[i32], index: i32, current: i32) -> i32 {
+    usize::try_from(index).ok().and_then(|i| choices.get(i)).copied().unwrap_or(current)
+}
+
+/// Puts the settings' choices and the chosen ones on the Settings tab, and the cut-off on
+/// the Trip tab.
 fn show_settings(ui: &AppWindow, s: &Settings) {
-    ui.set_setting_cutoff(format!("Show changes up to {} minutes slower than the fastest trip", s.cutoff_minutes).into());
-    ui.set_setting_change(
-        match s.extra_change_minutes {
-            0 => "The timetable's own minimum (usually 3 minutes)".to_string(),
-            m => format!("{m} minutes more than the timetable's minimum"),
-        }
-        .into(),
-    );
-    ui.set_setting_walk(
-        match s.walk_percent {
-            100 => "Normal, as the timetable gives it".to_string(),
-            p => format!("{} slower walks ({}% of the usual time)", if p <= 125 { "A bit" } else { "Much" }, p),
-        }
-        .into(),
-    );
-    ui.set_live_auto(s.live_auto);
+    ui.set_cutoff_choices(strings(CUTOFF_CHOICES.iter().map(|m| format!("{m} minutes slower than the fastest")).collect()));
+    ui.set_change_choices(strings(EXTRA_CHANGE_CHOICES.iter().map(|&m| match m {
+        0 => "Timetable minimum".to_string(),
+        m => format!("{m} minutes more"),
+    }).collect()));
+    ui.set_walk_choices(strings(WALK_CHOICES.iter().map(|&p| match p {
+        100 => "Normal".to_string(),
+        p => format!("{} slower ({p}% of the time)", if p <= 125 { "A bit" } else { "Much" }),
+    }).collect()));
+    let index = |choices: &[i32], v: i32| choices.iter().position(|&c| c == v).unwrap_or(0) as i32;
+    ui.set_cutoff_index(index(&CUTOFF_CHOICES, s.cutoff_minutes));
+    ui.set_change_index(index(&EXTRA_CHANGE_CHOICES, s.extra_change_minutes));
+    ui.set_walk_index(index(&WALK_CHOICES, s.walk_percent));
+    ui.set_live_auto_index(if s.live_auto { 0 } else { 1 });
     ui.set_options_note(
         format!(
             "Plan lists every place to change that gets you there within {} minutes of the fastest trip, quickest first.",
