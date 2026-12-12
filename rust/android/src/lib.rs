@@ -25,6 +25,8 @@ use trainplanner_core::{clock, entered_time, time_entry, Date as Day, Feed};
 
 slint::include_modules!();
 
+mod widget;
+
 const GTFS_URL: &str = "https://opendata.transport.vic.gov.au/dataset/3f4e292e-7f8a-4ffe-831f-1953be0fe448/\
 resource/8af7737c-5c9e-4022-aa98-911aa04370a7/download/gtfs.zip";
 const CACHE_FILE: &str = "feed.cache";
@@ -32,6 +34,8 @@ const FAVOURITES_FILE: &str = "favourites.txt";
 const LAST_TRIP_FILE: &str = "last_trip.txt";
 const LIVE_KEY_FILE: &str = "live_key.txt";
 const SETTINGS_FILE: &str = "settings.txt";
+/// Which saved trip the home-screen widget shows (its place in the list).
+const WIDGET_TRIP_FILE: &str = "widget_trip.txt";
 /// Live info is refreshed this often while today's options are on screen...
 const LIVE_EVERY: Duration = Duration::from_secs(120);
 /// ...for this long after planning, to save data when the app is left open.
@@ -45,6 +49,7 @@ fn android_main(app: slint::android::AndroidApp) {
     android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("trainplanner"));
     let data = app.internal_data_path().unwrap_or_else(|| PathBuf::from("/data/local/tmp"));
     let external = app.external_data_path();
+    widget::set_java(app.vm_as_ptr(), app.activity_as_ptr());
     slint::android::init(app).expect("Slint Android init failed");
     if let Err(e) = run(data, external) {
         log::error!("app stopped: {e}");
@@ -413,6 +418,14 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
     let a = app.clone();
     ui.on_setting_choose(move |which, index| {
         let ui = weak.unwrap();
+        if which == 4 {
+            // Which saved trip the home-screen widget shows.
+            let dir = a.lock().unwrap().data_dir.clone();
+            let _ = std::fs::write(dir.join(WIDGET_TRIP_FILE), index.max(0).to_string());
+            ui.set_widget_trip_index(index.max(0));
+            widget::refresh();
+            return;
+        }
         let s = {
             let mut g = a.lock().unwrap();
             let mut s = g.session.settings();
@@ -427,6 +440,7 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
             s
         };
         show_settings(&ui, &s);
+        widget::refresh();
     });
 
     // Every 30 s: keep "leaves in" current, and every LIVE_EVERY refresh live info for
@@ -935,6 +949,7 @@ fn scale_text(view: &View) -> String {
 
 fn save_favourites(g: &App) {
     let _ = std::fs::write(g.data_dir.join(FAVOURITES_FILE), favourites::encode(&g.favourites));
+    widget::refresh();
 }
 
 /// The Saved tab's list, and whether the trip in From and To is one of them.
@@ -943,6 +958,10 @@ fn show_favourites(ui: &AppWindow, app: &Shared) {
     let rows: Vec<FavRow> = g.favourites.iter().map(|f| FavRow { title: f.title().into() }).collect();
     ui.set_favourites(ModelRc::new(VecModel::from(rows)));
     ui.set_is_favourite(favourites::contains(&g.favourites, &ui.get_from_text(), &ui.get_to_text()));
+    // The widget's trip choice in Settings.
+    let shown = std::fs::read_to_string(g.data_dir.join(WIDGET_TRIP_FILE)).ok().and_then(|t| t.trim().parse::<usize>().ok()).unwrap_or(0);
+    ui.set_widget_trip_choices(strings(g.favourites.iter().map(|f| f.title()).collect()));
+    ui.set_widget_trip_index(shown.min(g.favourites.len().saturating_sub(1)) as i32);
 }
 
 /// Puts the live info (if any, and only for today's options) on the options, then redraws.
@@ -1177,6 +1196,9 @@ fn spawn_load(
             ui.set_busy("".into());
             match feed {
                 Ok(_) => {
+                    if save {
+                        widget::refresh();
+                    }
                     ui.set_ready(true);
                     ui.set_feed_summary(summary.unwrap_or_default().into());
                     ui.set_warnings(strings(warnings));

@@ -15,6 +15,8 @@ ureq = { version = "2", default-features = false, features = ["tls"] }
 libc = "0.2"
 log = "0.4"
 android_logger = "0.14"
+# Already in the build through Slint's Android backend; used for the home-screen widget.
+jni = "0.21"
 
 [build-dependencies]
 slint-build = "1.19.1"

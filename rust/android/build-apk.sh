@@ -2,7 +2,8 @@
 # Builds the Rust Android app.
 #   ./build-apk.sh            phone (arm64) release APK
 #   ./build-apk.sh x86_64     emulator APK
-# Needs: rustup targets, cargo-apk, ANDROID_HOME (SDK) and an NDK under $ANDROID_HOME/ndk.
+# Needs: rustup targets, cargo-apk, ANDROID_HOME (SDK with build-tools and a platform), an NDK
+# under $ANDROID_HOME/ndk, a JDK (javac) and zip/unzip.
 # Release builds are signed with ~/.android/debug.keystore (made by Android Studio or keytool)
 # unless CARGO_APK_RELEASE_KEYSTORE is already set.
 set -eu
@@ -26,4 +27,30 @@ if [ -z "${CARGO_APK_RELEASE_KEYSTORE:-}" ]; then
   export CARGO_APK_RELEASE_KEYSTORE="$HOME/.android/debug.keystore" CARGO_APK_RELEASE_KEYSTORE_PASSWORD=android
 fi
 cargo apk build --release --target "$TARGET"
-echo "APK: $(cd .. && pwd)/target/release/apk/MelbourneTrainPlannerRust.apk"
+APK="$(cd .. && pwd)/target/release/apk/MelbourneTrainPlannerRust.apk"
+
+# cargo-apk can't add Java code or a widget, so rebuild the APK around its native libraries
+# with the SDK's own tools: our manifest and widget resources (aapt2), the widget class
+# (javac and d8), then the libraries, aligned and signed with the same key.
+BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+PLATFORM="$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -1)/android.jar"
+[ -x "$BT/aapt2" ] && [ -f "$PLATFORM" ] || { echo "Need SDK build-tools and a platform (sdkmanager \"build-tools;35.0.0\" \"platforms;android-35\")"; exit 1; }
+W="$(cd .. && pwd)/target/widget-apk"
+rm -rf "$W" && mkdir -p "$W/gen" "$W/classes" "$W/dex" "$W/native"
+BADGING=$("$BT/aapt2" dump badging "$APK")
+VERSION_CODE=$(printf '%s\n' "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -1)
+VERSION_NAME=$(printf '%s\n' "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -1)
+sed -e "s/@VERSION_CODE@/${VERSION_CODE:-1}/" -e "s/@VERSION_NAME@/${VERSION_NAME:-0.1.0}/" AndroidManifest.xml.in > "$W/AndroidManifest.xml"
+"$BT/aapt2" compile --dir res -o "$W/res.zip"
+"$BT/aapt2" link -I "$PLATFORM" --manifest "$W/AndroidManifest.xml" --java "$W/gen" -o "$W/base.apk" "$W/res.zip"
+javac -nowarn --release 11 -encoding UTF-8 -cp "$PLATFORM" -d "$W/classes" $(find java "$W/gen" -name '*.java')
+"$BT/d8" --release --min-api 26 --lib "$PLATFORM" --output "$W/dex" $(find "$W/classes" -name '*.class')
+(cd "$W/native" && unzip -q "$APK" 'lib/*')
+cp "$W/base.apk" "$W/unaligned.apk"
+(cd "$W/dex" && zip -q "$W/unaligned.apk" classes.dex)
+(cd "$W/native" && zip -q -r "$W/unaligned.apk" lib)
+"$BT/zipalign" -p -f 4 "$W/unaligned.apk" "$W/aligned.apk"
+"$BT/apksigner" sign --ks "$CARGO_APK_RELEASE_KEYSTORE" --ks-pass "pass:$CARGO_APK_RELEASE_KEYSTORE_PASSWORD" \
+  --key-pass "pass:$CARGO_APK_RELEASE_KEYSTORE_PASSWORD" --out "$APK" "$W/aligned.apk"
+"$BT/apksigner" verify "$APK"
+echo "APK: $APK"

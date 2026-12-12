@@ -398,6 +398,9 @@ export component AppWindow inherits Window {
     in-out property <int> change-index;
     in-out property <int> walk-index;
     in-out property <int> live-auto-index;
+    // The saved trips, for which one the home-screen widget shows.
+    in property <[string]> widget-trip-choices;
+    in-out property <int> widget-trip-index;
 
     callback download();
     callback import-local();
@@ -914,6 +917,19 @@ export component AppWindow inherits Window {
                     choices: ["On, every 2 min for an hour", "Off, only on Plan or Refresh"];
                     index <=> root.live-auto-index;
                     chosen(i) => { root.setting-choose(3, i); }
+                }
+                Text { text: "Home-screen widget"; font-size: 16px; font-weight: 600; color: Palette.foreground; }
+                if root.widget-trip-choices.length == 0: Text {
+                    text: "Save a trip to choose which one the widget shows. Add the widget by holding the home screen and picking Widgets, then Trains (Rust).";
+                    wrap: word-wrap;
+                    font-size: 13px;
+                    color: Palette.foreground.with-alpha(0.8);
+                }
+                if root.widget-trip-choices.length > 0: SettingChoice {
+                    title: "Trip it shows";
+                    choices: root.widget-trip-choices;
+                    index <=> root.widget-trip-index;
+                    chosen(i) => { root.setting-choose(4, i); }
                 }
                 Text {
                     text: "Tap a setting to see all its choices. Changes apply the next time you plan.";

@@ -16,6 +16,7 @@ pub mod router;
 pub mod session;
 pub mod settings;
 pub mod timetable;
+pub mod widget;
 
 pub use date::Date;
 pub use gtfs::Feed;

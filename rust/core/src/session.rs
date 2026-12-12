@@ -341,12 +341,12 @@ fn with_platform(name: &str, platform: Option<&str>) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::gtfs::*;
 
     /// A tiny feed with a Metro Tunnel style in-seat transfer at Town Hall.
-    fn feed() -> Feed {
+    pub(crate) fn feed() -> Feed {
         let stop = |id: &str, name: &str| Stop { id: id.into(), name: format!("{name} Railway Station"), parent: None, location_type: 1, lat: f64::NAN, lon: f64::NAN, platform: String::new() };
         let st = |stop: u32, t: i32| StopTime { stop, arrival: t, departure: t };
         let hm = |h: i32, m: i32| h * 3600 + m * 60;

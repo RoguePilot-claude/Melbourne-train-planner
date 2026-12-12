@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Rust app's manifest. build-apk.sh fills in the version from the APK cargo-apk built,
+     so the app still updates in place. The activity matches what cargo-apk writes; the
+     receiver is the home-screen widget (java/au/trainplanner/rust/TripWidget.java). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="au.trainplanner.rust"
+    android:versionCode="@VERSION_CODE@"
+    android:versionName="@VERSION_NAME@">
+
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:hasCode="true"
+        android:label="Trains (Rust)">
+        <activity
+            android:name="android.app.NativeActivity"
+            android:configChanges="orientation|keyboardHidden|screenSize"
+            android:exported="true">
+            <meta-data android:name="android.app.lib_name" android:value="trainplanner_android" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <receiver
+            android:name=".TripWidget"
+            android:exported="false"
+            android:label="Next trains (Rust)">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/trip_widget_info" />
+        </receiver>
+    </application>
+</manifest>

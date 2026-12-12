@@ -177,14 +177,18 @@ Each leg shows the platform where the timetable gives one, for example
 "Westall (platform 1) → Town Hall (platform 3)". Download the timetable again once after
 updating so the platforms are saved.
 
-### Home-screen widget (Kotlin app)
+### Home-screen widget (both apps)
 
-Long-press the home screen, tap **Widgets**, find **Train Planner** and drag **Next
-trains** onto the screen. It shows the next three trains for a saved trip (the first one,
-or the one picked on the Settings tab),
-with live delays when a key is set. Tap ⇄ to flip the direction and ↻ to update it; it
-also updates itself about every 30 minutes. The Rust app can't have a widget, because
-it is a single native screen.
+Long-press the home screen, tap **Widgets**, find **Train Planner** (or **Trains (Rust)**)
+and drag **Next trains** onto the screen. It shows the next three trains for a saved trip
+(the first one, or the one picked on the Settings tab), with live delays when a key is set.
+Tap ⇄ to flip the direction and ↻ to update it; it also updates itself about every 30
+minutes, and when you change saved trips or settings in the app.
+
+The Rust app's widget is a small Java class (`rust/android/java/`) that asks the app's Rust
+code for the lines to show. cargo-apk can't add Java code, so `build-apk.sh` rebuilds the
+APK around cargo-apk's native libraries with the SDK's aapt2, javac, d8, zipalign and
+apksigner.
 
 ## 5. The Rust version (`rust/`)
 

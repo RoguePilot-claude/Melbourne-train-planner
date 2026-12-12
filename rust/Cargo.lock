@@ -4280,6 +4280,7 @@ name = "trainplanner-android"
 version = "0.1.0"
 dependencies = [
  "android_logger",
+ "jni 0.21.1",
  "libc",
  "log",
  "slint",
