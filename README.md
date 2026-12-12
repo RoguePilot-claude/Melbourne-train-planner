@@ -128,7 +128,7 @@ free API key of your own:
 
 1. Make a free account at https://opendata.transport.vic.gov.au and log in.
 2. Open **My Account**, then **Profile**, then **API tokens**, and copy your key.
-3. In the app, tap **Add API key** in the Live delays box and paste it.
+3. In the app, open the **Settings** tab, tap **Add API key** and paste it.
 
 The key is kept in the app's private storage on the phone only; it is never in the
 code, the repository or the APK. Live info shows on today's options, refreshes when you
@@ -144,6 +144,25 @@ With a key, both apps also:
 - **Show live trains on the map**: a blue dot for your train and grey dots for other
   trains on the lines of the selected option.
 
+### Settings tab
+
+Both apps have a **Settings** tab with the live API key and these choices (tap one to
+step through them; planning choices apply the next time you plan):
+
+- **Change options**: show changes up to 15, 30, 45 or 60 minutes slower than the fastest.
+- **Time to change trains**: the timetable's minimum, or 2 or 5 minutes more.
+- **Walking pace**: normal, or walks taking 125% or 150% of the usual time.
+- **Update by itself**: live info every two minutes for an hour after planning, or only
+  when you plan or tap Refresh.
+- **Trip it shows** (Kotlin app): which saved trip the home-screen widget shows.
+
+The Trip tab keeps a one-line live status with **Refresh**.
+
+### Map
+
+Drag to move and pinch (or double-tap) to zoom, in both apps; the Rust app also has +, −
+and Fit buttons.
+
 ### Platform numbers
 
 Each leg shows the platform where the timetable gives one, for example
@@ -153,7 +172,8 @@ updating so the platforms are saved.
 ### Home-screen widget (Kotlin app)
 
 Long-press the home screen, tap **Widgets**, find **Train Planner** and drag **Next
-trains** onto the screen. It shows the next three trains for your first saved trip,
+trains** onto the screen. It shows the next three trains for a saved trip (the first one,
+or the one picked on the Settings tab),
 with live delays when a key is set. Tap ⇄ to flip the direction and ↻ to update it; it
 also updates itself about every 30 minutes. The Rust app can't have a widget, because
 it is a single native screen.

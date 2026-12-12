@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import au.trainplanner.app.BuildConfig
 import au.trainplanner.app.TrainPlannerApp
+import au.trainplanner.app.data.SettingsStore
 import au.trainplanner.app.data.importer.ImportProgress
 import au.trainplanner.app.data.realtime.RealtimeClient
 import au.trainplanner.app.widget.TripWidget
@@ -14,6 +15,8 @@ import au.trainplanner.routing.Favourite
 import au.trainplanner.routing.Favourites
 import au.trainplanner.routing.LiveFeed
 import au.trainplanner.routing.OptionLive
+import au.trainplanner.routing.PlanSettings
+import au.trainplanner.routing.tuned
 import au.trainplanner.routing.Vehicle
 import au.trainplanner.routing.live
 import au.trainplanner.routing.liveTrains
@@ -79,6 +82,10 @@ data class PlannerUiState(
     val trains: List<Pair<Vehicle, Boolean>> = emptyList(),
     /** "Live trains at 10:42: ..." under the map when trains are shown. */
     val trainsNote: String = "",
+    /** The Settings tab's choices. */
+    val settings: PlanSettings = PlanSettings(),
+    /** Which saved trip the home-screen widget shows. */
+    val widgetTrip: Int = 0,
 )
 
 private fun clock(t: LocalTime) = "%02d:%02d".format(t.hour, t.minute)
@@ -110,6 +117,8 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
         _state.update {
             it.copy(
                 favourites = Favourites.decode(prefs.getString(FAVOURITES, "") ?: ""),
+                settings = SettingsStore.load(prefs),
+                widgetTrip = SettingsStore.widgetTrip(prefs),
                 liveKeySet = key.isNotBlank(),
                 liveStatus = if (key.isBlank()) {
                     "Off. Add a free Transport Victoria API key to see delays, cancellations and disruptions on today's trips."
@@ -123,7 +132,7 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
                 delay(30_000)
                 val s = _state.value
                 val now = System.currentTimeMillis()
-                if (liveKey().isNotBlank() && !s.liveBusy && s.resultsDate == LocalDate.now() &&
+                if (liveKey().isNotBlank() && s.settings.liveAuto && !s.liveBusy && s.resultsDate == LocalDate.now() &&
                     now - plannedAtMillis < LIVE_FOR_MS && now - liveAtMillis >= LIVE_EVERY_MS
                 ) refreshLive()
             }
@@ -280,6 +289,27 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Steps a setting to its next choice: 0 change options, 1 change time, 2 walking pace, 3 live updates. */
+    fun stepSetting(which: Int) {
+        val old = _state.value.settings
+        val s = when (which) {
+            0 -> old.copy(cutoffMinutes = PlanSettings.nextChoice(PlanSettings.CUTOFF_CHOICES, old.cutoffMinutes))
+            1 -> old.copy(extraChangeMinutes = PlanSettings.nextChoice(PlanSettings.EXTRA_CHANGE_CHOICES, old.extraChangeMinutes))
+            2 -> old.copy(walkPercent = PlanSettings.nextChoice(PlanSettings.WALK_CHOICES, old.walkPercent))
+            else -> old.copy(liveAuto = !old.liveAuto)
+        }
+        SettingsStore.save(prefs, s)
+        _state.update { it.copy(settings = s) }
+        if (which != 3) TripWidget.refreshAll(getApplication())
+    }
+
+    /** Picks the saved trip the home-screen widget shows. */
+    fun setWidgetTrip(index: Int) {
+        SettingsStore.setWidgetTrip(prefs, index)
+        _state.update { it.copy(widgetTrip = index) }
+        TripWidget.refreshAll(getApplication())
+    }
+
     fun saveLiveKey(key: String) {
         val k = key.trim()
         if (k.isEmpty()) return
@@ -403,11 +433,13 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
         if (!quiet) _state.update { it.copy(busy = "Planning…", error = null) }
         val feed = liveFeed
         val fresh = r.date == LocalDate.now() && feed != null && System.currentTimeMillis() - liveGotMillis < LIVE_PLAN_MS
-        // The fastest trip, then every place to change that gets there within
-        // REASONABLE_EXTRA_MINUTES of it.
-        val (ptt, rows) = withContext(Dispatchers.Default) {
-            val ptt = if (fresh) r.tt.withLive(feed!!) else r.tt
-            ptt to Planner(ptt).compare(r.from, r.to, r.departAfter)
+        // The fastest trip, then every place to change that gets there within the Settings
+        // cut-off of it, with the Settings' change time and walking pace.
+        val settings = _state.value.settings
+        val (base, ptt, rows) = withContext(Dispatchers.Default) {
+            val base = if (fresh) r.tt.withLive(feed!!) else r.tt
+            val ptt = base.tuned(settings)
+            Triple(base, ptt, Planner(ptt).compare(r.from, r.to, r.departAfter, maxExtraMinutes = settings.cutoffMinutes))
         }
         if (quiet && (_state.value.timetable !== r.tt || _state.value.resultsDate != r.date)) return
         val first = rows.indexOfFirst { it.journey != null }.coerceAtLeast(0)
@@ -417,7 +449,7 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 results = rows, busy = if (quiet) it.busy else null, selected = if (keep) it.selected else first,
                 map = if (keep) it.map else null, resultsDate = r.date, live = emptyList(),
-                resultsTimetable = ptt, plannedLive = ptt !== r.tt,
+                resultsTimetable = ptt, plannedLive = base !== r.tt,
             )
         }
         lastRequest = r

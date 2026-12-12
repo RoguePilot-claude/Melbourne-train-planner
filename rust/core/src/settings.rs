@@ -1,0 +1,139 @@
+//! The Settings tab: how much slower a change option may be than the fastest, extra time to
+//! change trains, walking pace and whether live info updates by itself. Kept as plain
+//! "key=value" lines, the same choices as the Kotlin app.
+
+use crate::timetable::Timetable;
+use crate::Seconds;
+
+/// Change options shown: up to this many minutes slower than the fastest trip.
+pub const CUTOFF_CHOICES: [i32; 4] = [15, 30, 45, 60];
+/// Extra minutes added to every station's minimum change time.
+pub const EXTRA_CHANGE_CHOICES: [i32; 3] = [0, 2, 5];
+/// Walking pace as a percentage of the timetable's walking times (125 = a quarter slower).
+pub const WALK_CHOICES: [i32; 3] = [100, 125, 150];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub cutoff_minutes: i32,
+    pub extra_change_minutes: i32,
+    pub walk_percent: i32,
+    /// Refresh live info every two minutes for an hour after planning.
+    pub live_auto: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { cutoff_minutes: 30, extra_change_minutes: 0, walk_percent: 100, live_auto: true }
+    }
+}
+
+impl Settings {
+    /// Whether planning needs a changed copy of the timetable.
+    pub fn changes_timetable(&self) -> bool {
+        self.extra_change_minutes != 0 || self.walk_percent != 100
+    }
+
+    pub fn encode(&self) -> String {
+        format!(
+            "cutoff_minutes={}\nextra_change_minutes={}\nwalk_percent={}\nlive_auto={}\n",
+            self.cutoff_minutes, self.extra_change_minutes, self.walk_percent, self.live_auto
+        )
+    }
+
+    /// Reads what [Settings::encode] wrote. Unknown keys and values that aren't one of the
+    /// choices are ignored, leaving the default.
+    pub fn decode(text: &str) -> Settings {
+        let mut s = Settings::default();
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let v = v.trim();
+            let n = v.parse::<i32>().ok();
+            match (k.trim(), n) {
+                ("cutoff_minutes", Some(n)) if CUTOFF_CHOICES.contains(&n) => s.cutoff_minutes = n,
+                ("extra_change_minutes", Some(n)) if EXTRA_CHANGE_CHOICES.contains(&n) => s.extra_change_minutes = n,
+                ("walk_percent", Some(n)) if WALK_CHOICES.contains(&n) => s.walk_percent = n,
+                ("live_auto", _) if v == "true" || v == "false" => s.live_auto = v == "true",
+                _ => {}
+            }
+        }
+        s
+    }
+}
+
+/// The next choice after `current` in `choices`, wrapping round: for a button that steps
+/// through them.
+pub fn next_choice(choices: &[i32], current: i32) -> i32 {
+    let i = choices.iter().position(|&c| c == current).map_or(0, |i| (i + 1) % choices.len());
+    choices[i]
+}
+
+/// A copy of `tt` with the extra change time and walking pace applied, or None when the
+/// settings leave the timetable as it is. Trips, stations and the order of connections stay
+/// the same, so journeys planned on the copy can be shown with the original.
+pub fn tuned(tt: &Timetable, s: &Settings) -> Option<Timetable> {
+    if !s.changes_timetable() {
+        return None;
+    }
+    let extra: Seconds = s.extra_change_minutes * 60;
+    let walk = |secs: Seconds| ((secs as i64 * s.walk_percent as i64 + 99) / 100) as Seconds;
+    let footpaths: Vec<(u32, u32, Seconds)> = tt
+        .footpaths_from
+        .iter()
+        .enumerate()
+        .flat_map(|(a, fs)| fs.iter().map(move |f| (a as u32, f.to, walk(f.seconds))))
+        .collect();
+    let mut out = Timetable::new(
+        tt.stations.clone(),
+        tt.trips.clone(),
+        tt.lines.clone(),
+        tt.connections.clone(),
+        &footpaths,
+        Some(tt.min_change.iter().map(|m| m + extra).collect()),
+    );
+    out.line_colors = tt.line_colors.clone();
+    out.stop_station = tt.stop_station.clone();
+    out.route_line = tt.route_line.clone();
+    out.platform_names = tt.platform_names.clone();
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::timetable::Station;
+
+    #[test]
+    fn settings_round_trip_and_ignore_odd_values() {
+        let s = Settings { cutoff_minutes: 45, extra_change_minutes: 5, walk_percent: 125, live_auto: false };
+        assert_eq!(Settings::decode(&s.encode()), s);
+        assert_eq!(Settings::decode(""), Settings::default());
+        let odd = Settings::decode("cutoff_minutes=7\nwalk_percent=abc\nlive_auto=maybe\nother=1\nextra_change_minutes=2");
+        assert_eq!(odd, Settings { extra_change_minutes: 2, ..Settings::default() });
+    }
+
+    #[test]
+    fn next_choice_wraps_round() {
+        assert_eq!(next_choice(&CUTOFF_CHOICES, 30), 45);
+        assert_eq!(next_choice(&CUTOFF_CHOICES, 60), 15);
+        assert_eq!(next_choice(&CUTOFF_CHOICES, 99), 15);
+    }
+
+    #[test]
+    fn tuned_adds_change_time_and_slows_walks() {
+        let tt = Timetable::new(
+            vec![Station::new("A", "Alpha"), Station::new("B", "Beta")],
+            vec![],
+            vec![],
+            vec![],
+            &[(0, 1, 240)],
+            Some(vec![180, 120]),
+        );
+        assert!(tuned(&tt, &Settings::default()).is_none());
+        let s = Settings { extra_change_minutes: 2, walk_percent: 150, ..Settings::default() };
+        let t = tuned(&tt, &s).unwrap();
+        assert_eq!(t.min_change, vec![300, 240]);
+        assert_eq!(t.walk_seconds(0, 1), Some(360));
+        assert_eq!(t.walk_seconds(1, 0), Some(360));
+        assert_eq!(t.station_by_name("Beta"), Some(1));
+    }
+}

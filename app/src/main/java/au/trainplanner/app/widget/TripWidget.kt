@@ -12,6 +12,7 @@ import au.trainplanner.app.BuildConfig
 import au.trainplanner.app.MainActivity
 import au.trainplanner.app.R
 import au.trainplanner.app.TrainPlannerApp
+import au.trainplanner.app.data.SettingsStore
 import au.trainplanner.app.data.realtime.RealtimeClient
 import au.trainplanner.routing.Favourites
 import au.trainplanner.routing.LiveFeed
@@ -19,6 +20,7 @@ import au.trainplanner.routing.LiveLevel
 import au.trainplanner.routing.Planner
 import au.trainplanner.routing.live
 import au.trainplanner.routing.toClock
+import au.trainplanner.routing.tuned
 import au.trainplanner.routing.withLive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,7 +32,8 @@ import java.time.LocalTime
 import java.util.concurrent.TimeUnit
 
 /**
- * Home-screen widget: the next trains for the first trip on the Saved tab, with live delays
+ * Home-screen widget: the next trains for a trip on the Saved tab (chosen in Settings, the
+ * first by default), with the Settings' planning choices and live delays
  * when an API key is set. ⇄ flips it to the way back, ↻ refreshes, a tap opens the app.
  * Android refreshes it every 30 minutes at most, so the times say when they were worked out.
  */
@@ -114,7 +117,8 @@ class TripWidget : AppWidgetProvider() {
             }
 
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            val fav = Favourites.decode(prefs.getString(FAVOURITES, "") ?: "").firstOrNull()
+            val favs = Favourites.decode(prefs.getString(FAVOURITES, "") ?: "")
+            val fav = (favs.getOrNull(SettingsStore.widgetTrip(prefs)) ?: favs.firstOrNull())
                 ?: return message("Train Planner", "Save a trip on the app's Saved tab to see its next trains here.")
             val reverse = prefs.getBoolean(REVERSE, false)
             val (fromName, toName) = if (reverse) fav.to to fav.from else fav.from to fav.to
@@ -149,9 +153,12 @@ class TripWidget : AppWidgetProvider() {
             } catch (e: Exception) {
                 null
             }
-            val ptt = feed?.let { tt.withLive(it) } ?: tt
+            val settings = SettingsStore.load(prefs)
+            val base = feed?.let { tt.withLive(it) } ?: tt
+            val timesLive = base !== tt
+            val ptt = base.tuned(settings)
             val now = LocalTime.now().toSecondOfDay()
-            val options = Planner(ptt).compare(from.index, to.index, now)
+            val options = Planner(ptt).compare(from.index, to.index, now, maxExtraMinutes = settings.cutoffMinutes)
                 .mapNotNull { it.journey?.let { j -> it to j } }
                 .sortedBy { it.second.departure }
                 .take(ROWS)
@@ -174,7 +181,7 @@ class TripWidget : AppWidgetProvider() {
                     mins < 60 -> "in $mins min"
                     else -> "in ${mins / 60} h ${mins % 60} min"
                 }
-                val live = feed?.let { j.live(ptt, it, timesAreLive = ptt !== tt) }
+                val live = feed?.let { j.live(ptt, it, timesAreLive = timesLive) }
                 val news = when {
                     live == null || live.level == LiveLevel.NONE -> ""
                     live.cancelled -> " · cancelled"
@@ -190,7 +197,7 @@ class TripWidget : AppWidgetProvider() {
             val liveText = when {
                 key.isBlank() -> ""
                 feed == null -> ", live info didn't load"
-                ptt !== tt -> ", with live times"
+                timesLive -> ", with live times"
                 else -> ", live"
             }
             views.setTextViewText(R.id.widget_footer, "Worked out at ${now.toClock()}$liveText")

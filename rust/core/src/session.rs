@@ -5,7 +5,8 @@
 use crate::links::WalkingLink;
 use crate::live::{journey_live_on, trains_for, with_live, LiveFeed, LiveLevel};
 use crate::map::{journey_map, JourneyMap, TrackShapes};
-use crate::planner::{Planner, REASONABLE_EXTRA_MINUTES};
+use crate::planner::Planner;
+use crate::settings::{self, Settings};
 use crate::timetable::{self, is_bus, replacement_buses, vehicle_name, Journey, Leg, Timetable};
 use crate::{clock, links, Date, Feed, Seconds};
 use std::sync::Arc;
@@ -55,11 +56,24 @@ pub struct Session {
     /// The journeys behind the last plan, so live news can be laid over them later, and
     /// whether they were planned on live times.
     last_plan: Option<(Date, Vec<Option<Journey>>, bool)>,
+    settings: Settings,
+    /// The planning timetable with the extra change time and walking pace applied, for the
+    /// day and whether it was built from live times.
+    tuned: Option<(Date, bool, Timetable)>,
 }
 
 impl Default for Session {
     fn default() -> Self {
-        Session { feed: None, shapes: None, links: links::defaults(), built: None, live_tt: None, last_plan: None }
+        Session {
+            feed: None,
+            shapes: None,
+            links: links::defaults(),
+            built: None,
+            live_tt: None,
+            last_plan: None,
+            settings: Settings::default(),
+            tuned: None,
+        }
     }
 }
 
@@ -69,12 +83,26 @@ impl Session {
         self.feed = Some(feed);
         self.built = None;
         self.live_tt = None;
+        self.tuned = None;
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.settings
+    }
+
+    /// New settings apply from the next plan.
+    pub fn set_settings(&mut self, s: Settings) {
+        if s.extra_change_minutes != self.settings.extra_change_minutes || s.walk_percent != self.settings.walk_percent {
+            self.tuned = None;
+        }
+        self.settings = s;
     }
 
     /// Plans for `date` from now on use the live feed's times: late trains moved, cancelled
     /// ones left out. None goes back to the timetable.
     pub fn set_live(&mut self, date: Date, feed: Option<&LiveFeed>) {
         self.live_tt = None;
+        self.tuned = None;
         let Some(feed) = feed else { return };
         if self.ensure(date).is_none() {
             return;
@@ -166,17 +194,29 @@ impl Session {
     }
 
     /// Plans from `from` to `to` leaving after `time`: the fastest trip, then every place to
-    /// change that gets there within [`REASONABLE_EXTRA_MINUTES`] of it.
+    /// change that gets there within the Settings cut-off (normally
+    /// [`crate::planner::REASONABLE_EXTRA_MINUTES`]) of it.
     pub fn plan(&mut self, date: Date, from: &str, to: &str, time: Seconds) -> Result<Vec<OptionView>, String> {
         let shapes = self.shapes.clone();
         self.ensure(date).ok_or("Load a timetable first")?;
-        let (tt, times_live) = self.plan_tt(date).ok_or("Load a timetable first")?;
+        let times_live = self.plan_tt(date).ok_or("Load a timetable first")?.1;
+        let tune = self.settings.changes_timetable();
+        if tune && !matches!(&self.tuned, Some((d, l, _)) if *d == date && *l == times_live) {
+            let (base, _) = self.plan_tt(date).ok_or("Load a timetable first")?;
+            let t = settings::tuned(base, &self.settings).expect("settings change the timetable");
+            self.tuned = Some((date, times_live, t));
+        }
+        let tt = match &self.tuned {
+            Some((_, _, t)) if tune => t,
+            _ => self.plan_tt(date).ok_or("Load a timetable first")?.0,
+        };
+        let cutoff = self.settings.cutoff_minutes;
         let a = tt.station_by_name(from).ok_or_else(|| format!("No station called \"{from}\""))?;
         let b = tt.station_by_name(to).ok_or_else(|| format!("No station called \"{to}\""))?;
         if a == b {
             return Err("From and To are the same station".into());
         }
-        let rows = Planner::new(tt).compare(a, b, time, None, REASONABLE_EXTRA_MINUTES);
+        let rows = Planner::new(tt).compare(a, b, time, None, cutoff);
         let views = rows
             .iter()
             .enumerate()
@@ -409,5 +449,23 @@ mod tests {
         let v = |t: &str, r: &str| crate::live::Vehicle { trip_id: t.into(), route_id: r.into(), lat: -37.7, lon: 144.9, ..Default::default() };
         pos.vehicles = vec![v("u1", "UFD"), v("u9", "UFD"), v("x", "PKM")];
         assert_eq!(s.live_trains(0, &pos), vec![(-37.7, 144.9, true), (-37.7, 144.9, false)]);
+    }
+
+    #[test]
+    fn settings_slow_the_walks_and_keep_the_cutoff() {
+        let mut s = Session::default();
+        s.set_feed(Arc::new(feed()));
+        let d = Date::from_ymd(2026, 12, 14);
+        let t = 7 * 3600 + 55 * 60;
+        let walk = |s: &mut Session| s.plan(d, "Westall", "Upfield", t).unwrap()[0].walk.parse::<i32>().unwrap();
+        let normal = walk(&mut s);
+        assert!(normal > 0);
+        s.set_settings(Settings { walk_percent: 150, extra_change_minutes: 5, cutoff_minutes: 15, ..Settings::default() });
+        let slow = walk(&mut s);
+        assert!(slow > normal, "{slow} should be more than {normal}");
+        // Still the same train: there is time to spare at Arden.
+        assert_eq!(s.plan(d, "Westall", "Upfield", t).unwrap()[0].arrive, "09:26");
+        s.set_settings(Settings::default());
+        assert_eq!(walk(&mut s), normal);
     }
 }

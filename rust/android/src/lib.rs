@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use trainplanner_core::favourites::{self, Favourite};
 use trainplanner_core::live::{read_feed, LiveFeed, KEY_HEADERS, SERVICE_ALERTS_URL, TRIP_UPDATES_URL, VEHICLE_POSITIONS_URL};
 use trainplanner_core::map::{JourneyMap, MapLegKind, MapStopRole, TrackShapes, View};
-use trainplanner_core::planner::REASONABLE_EXTRA_MINUTES;
+use trainplanner_core::settings::{next_choice, Settings, CUTOFF_CHOICES, EXTRA_CHANGE_CHOICES, WALK_CHOICES};
 use trainplanner_core::session::{OptionView, Session};
 use trainplanner_core::{clock, entered_time, time_entry, Date as Day, Feed};
 
@@ -30,6 +30,7 @@ const CACHE_FILE: &str = "feed.cache";
 const FAVOURITES_FILE: &str = "favourites.txt";
 const LAST_TRIP_FILE: &str = "last_trip.txt";
 const LIVE_KEY_FILE: &str = "live_key.txt";
+const SETTINGS_FILE: &str = "settings.txt";
 /// Live info is refreshed this often while today's options are on screen...
 const LIVE_EVERY: Duration = Duration::from_secs(120);
 /// ...for this long after planning, to save data when the app is left open.
@@ -110,6 +111,7 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
     let read = |name: &str| std::fs::read_to_string(data_dir.join(name)).unwrap_or_default();
     let favs = favourites::decode(&read(FAVOURITES_FILE));
     let live_key = read(LIVE_KEY_FILE).trim().to_string();
+    let settings = Settings::decode(&read(SETTINGS_FILE));
     if let Some((f, t)) = read(LAST_TRIP_FILE).trim().split_once('\t') {
         ui.set_from_text(f.into());
         ui.set_to_text(t.into());
@@ -123,8 +125,10 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
         }
         .into(),
     );
+    let mut session = Session::default();
+    session.set_settings(settings);
     let app: Shared = Arc::new(Mutex::new(App {
-        session: Session::default(),
+        session,
         data_dir,
         external_dir,
         time_text: clock(now),
@@ -145,7 +149,7 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
     }));
     show_favourites(&ui, &app);
     refresh_date_label(&ui);
-    ui.set_options_note(format!("Plan lists every place to change that gets you there within {REASONABLE_EXTRA_MINUTES} minutes of the fastest trip, quickest first.").into());
+    show_settings(&ui, &settings);
 
     // Load the saved timetable in the background.
     {
@@ -399,6 +403,26 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
         apply_live(&ui, &a);
     });
 
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_setting_step(move |which| {
+        let ui = weak.unwrap();
+        let s = {
+            let mut g = a.lock().unwrap();
+            let mut s = g.session.settings();
+            match which {
+                0 => s.cutoff_minutes = next_choice(&CUTOFF_CHOICES, s.cutoff_minutes),
+                1 => s.extra_change_minutes = next_choice(&EXTRA_CHANGE_CHOICES, s.extra_change_minutes),
+                2 => s.walk_percent = next_choice(&WALK_CHOICES, s.walk_percent),
+                _ => s.live_auto = !s.live_auto,
+            }
+            g.session.set_settings(s);
+            let _ = std::fs::write(g.data_dir.join(SETTINGS_FILE), s.encode());
+            s
+        };
+        show_settings(&ui, &s);
+    });
+
     // Every 30 s: keep "leaves in" current, and every LIVE_EVERY refresh live info for
     // today's options.
     let ticker = slint::Timer::default();
@@ -411,6 +435,7 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
             let due = {
                 let g = a.lock().unwrap();
                 !g.live_key.is_empty()
+                    && g.session.settings().live_auto
                     && !g.live_busy
                     && g.plan_date == Some(local_now().0)
                     && g.planned_at.is_some_and(|t| t.elapsed() < LIVE_FOR)
@@ -475,6 +500,16 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
     });
     let weak = ui.as_weak();
     let a = app.clone();
+    ui.on_map_zoom_at(move |f, x, y| {
+        let ui = weak.unwrap();
+        if !f.is_finite() || f <= 0.0 {
+            return;
+        }
+        a.lock().unwrap().view.zoom(f as f64, x as f64, y as f64);
+        draw_map(&ui, &a);
+    });
+    let weak = ui.as_weak();
+    let a = app.clone();
     ui.on_map_fit(move || {
         let ui = weak.unwrap();
         a.lock().unwrap().fit_pending = true;
@@ -484,6 +519,33 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
     let result = ui.run();
     drop(ticker);
     result
+}
+
+/// Puts the settings into words on the Settings tab, and the cut-off on the Trip tab.
+fn show_settings(ui: &AppWindow, s: &Settings) {
+    ui.set_setting_cutoff(format!("Show changes up to {} minutes slower than the fastest trip", s.cutoff_minutes).into());
+    ui.set_setting_change(
+        match s.extra_change_minutes {
+            0 => "The timetable's own minimum (usually 3 minutes)".to_string(),
+            m => format!("{m} minutes more than the timetable's minimum"),
+        }
+        .into(),
+    );
+    ui.set_setting_walk(
+        match s.walk_percent {
+            100 => "Normal, as the timetable gives it".to_string(),
+            p => format!("{} slower walks ({}% of the usual time)", if p <= 125 { "A bit" } else { "Much" }, p),
+        }
+        .into(),
+    );
+    ui.set_live_auto(s.live_auto);
+    ui.set_options_note(
+        format!(
+            "Plan lists every place to change that gets you there within {} minutes of the fastest trip, quickest first.",
+            s.cutoff_minutes
+        )
+        .into(),
+    );
 }
 
 fn strings(v: Vec<String>) -> ModelRc<SharedString> {

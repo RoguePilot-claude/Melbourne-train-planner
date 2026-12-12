@@ -14,6 +14,7 @@ pub mod map;
 pub mod planner;
 pub mod router;
 pub mod session;
+pub mod settings;
 pub mod timetable;
 
 pub use date::Date;

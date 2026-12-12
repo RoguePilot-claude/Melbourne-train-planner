@@ -73,7 +73,6 @@ import au.trainplanner.routing.LiveLevel
 import au.trainplanner.routing.OptionLive
 import au.trainplanner.routing.isBus
 import au.trainplanner.routing.replacementBuses
-import au.trainplanner.routing.REASONABLE_EXTRA_MINUTES
 import au.trainplanner.routing.RouteOption
 import au.trainplanner.routing.Station
 import au.trainplanner.routing.Timetable
@@ -93,8 +92,8 @@ fun PlannerScreen(vm: PlannerViewModel) {
         if (uri != null) vm.importFile(uri)
     }
 
-    // Three tabs: Trip (plan and the options), Map (the selected option, full size) and
-    // Saved (saved trips, planned with just a time).
+    // Four tabs: Trip (plan and the options), Map (the selected option, full size), Saved
+    // (saved trips, planned with just a time) and Settings (live key and planning choices).
     var tab by rememberSaveable { mutableIntStateOf(0) }
     // The phone's back button goes back to the Trip tab before it closes the app.
     BackHandler(enabled = tab != 0) { tab = 0 }
@@ -115,8 +114,11 @@ fun PlannerScreen(vm: PlannerViewModel) {
             Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Trip") })
             Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Map") })
             Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Saved") })
+            Tab(selected = tab == 3, onClick = { tab = 3 }, text = { Text("Settings") })
         }
-        if (tab == 2) {
+        if (tab == 3) {
+            SettingsTab(state, vm)
+        } else if (tab == 2) {
             SavedTrips(
                 state = state,
                 onPlan = { f, back -> vm.planFavourite(f, back); tab = 0 },
@@ -173,7 +175,17 @@ fun PlannerScreen(vm: PlannerViewModel) {
                 state.warnings.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
 
-            item { LiveCard(state.liveStatus, state.liveKeySet, state.liveBusy, vm::refreshLive, vm::saveLiveKey, vm::clearLiveKey) }
+            item {
+                // Live delays at a glance; the key itself is on the Settings tab.
+                if (state.liveKeySet) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Live: ${state.liveStatus}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        TextButton(onClick = vm::refreshLive, enabled = !state.liveBusy) { Text("Refresh") }
+                    }
+                } else {
+                    TextButton(onClick = { tab = 3 }) { Text("Live delays are off. Add your API key in Settings") }
+                }
+            }
 
             item {
                 StationPicker("From", state.stations, state.origin, vm::setOrigin)
@@ -193,7 +205,7 @@ fun PlannerScreen(vm: PlannerViewModel) {
             item {
                 Text(
                     "Plan lists every place to change that gets you there within " +
-                        "$REASONABLE_EXTRA_MINUTES minutes of the fastest trip, quickest first.",
+                        "${state.settings.cutoffMinutes} minutes of the fastest trip, quickest first.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
@@ -588,6 +600,76 @@ private fun LiveCard(
                     if (keySet) OutlinedButton(onClick = { onClear(); editing = false }) { Text("Remove") }
                 }
             }
+        }
+    }
+}
+
+/** Settings: the live API key, how trips are planned, and the widget's trip. */
+@Composable
+private fun SettingsTab(state: PlannerUiState, vm: PlannerViewModel) {
+    val s = state.settings
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item { Text("Settings", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 12.dp)) }
+        item { LiveCard(state.liveStatus, state.liveKeySet, state.liveBusy, vm::refreshLive, vm::saveLiveKey, vm::clearLiveKey) }
+        item { Text("Planning", style = MaterialTheme.typography.titleMedium) }
+        item {
+            SettingRow("Change options", "Show changes up to ${s.cutoffMinutes} minutes slower than the fastest trip") { vm.stepSetting(0) }
+        }
+        item {
+            SettingRow(
+                "Time to change trains",
+                if (s.extraChangeMinutes == 0) "The timetable's own minimum (usually 3 minutes)"
+                else "${s.extraChangeMinutes} minutes more than the timetable's minimum",
+            ) { vm.stepSetting(1) }
+        }
+        item {
+            SettingRow(
+                "Walking pace",
+                when {
+                    s.walkPercent == 100 -> "Normal, as the timetable gives it"
+                    s.walkPercent <= 125 -> "A bit slower walks (${s.walkPercent}% of the usual time)"
+                    else -> "Much slower walks (${s.walkPercent}% of the usual time)"
+                },
+            ) { vm.stepSetting(2) }
+        }
+        item { Text("Live info", style = MaterialTheme.typography.titleMedium) }
+        item {
+            SettingRow(
+                "Update by itself",
+                if (s.liveAuto) "On: every 2 minutes for an hour after you plan" else "Off: only when you plan or tap Refresh",
+            ) { vm.stepSetting(3) }
+        }
+        item { Text("Home-screen widget", style = MaterialTheme.typography.titleMedium) }
+        item {
+            if (state.favourites.isEmpty()) {
+                Text("Save a trip to choose which one the widget shows.", style = MaterialTheme.typography.bodySmall)
+            } else {
+                val shown = state.widgetTrip.coerceIn(0, state.favourites.size - 1)
+                SettingRow("Trip it shows", state.favourites[shown].title) {
+                    vm.setWidgetTrip((shown + 1) % state.favourites.size)
+                }
+            }
+        }
+        item {
+            Text(
+                "Tap a setting to step through its choices. Planning changes apply the next time you plan.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        item { Spacer(Modifier.padding(24.dp)) }
+    }
+}
+
+/** One setting: its name and current choice; tapping it moves to the next choice. */
+@Composable
+private fun SettingRow(title: String, value: String, onClick: () -> Unit) {
+    Card(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
+        Column(Modifier.padding(12.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(value, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
         }
     }
 }

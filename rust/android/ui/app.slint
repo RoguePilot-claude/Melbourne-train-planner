@@ -116,8 +116,25 @@ component Card inherits Rectangle {
     border-radius: 12px;
 }
 
+// One setting: its name and current choice; tapping it moves to the next choice.
+component SettingRow inherits Rectangle {
+    in property <string> title;
+    in property <string> value;
+    callback clicked();
+    background: ta.pressed ? Palette.alternate-background.darker(0.05) : Palette.alternate-background;
+    border-radius: 12px;
+    min-height: 56px;
+    VerticalLayout {
+        padding: 12px;
+        spacing: 2px;
+        Text { text: root.title; font-weight: 600; color: Palette.foreground; }
+        Text { text: root.value; font-size: 13px; wrap: word-wrap; color: Palette.accent-background; }
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
 // The selected journey over the whole train network (grey), drawn from the timetable's
-// own track shapes, so it needs no internet. Drag to move, + and - to zoom.
+// own track shapes, so it needs no internet. Drag to move, pinch or + and - to zoom.
 component JourneyMap inherits Rectangle {
     in property <string> network;
     in property <[MapLine]> lines;
@@ -126,9 +143,17 @@ component JourneyMap inherits Rectangle {
     callback resized(length, length);
     callback pan(length, length);
     callback zoom(float);
+    // Zoom by a factor keeping the point (x, y) still: for pinching.
+    callback zoom-at(float, length, length);
     callback fit();
     property <length> last-x;
     property <length> last-y;
+    // Pinch state: the gesture's scale and centre at the last update.
+    property <float> pinch-scale: 1;
+    property <length> pinch-x;
+    property <length> pinch-y;
+    // After a pinch, the finger left on the screen starts a fresh drag.
+    property <bool> drag-resync;
     clip: true;
     border-radius: 12px;
     background: Palette.background;
@@ -183,19 +208,47 @@ component JourneyMap inherits Rectangle {
             color: Palette.foreground;
         }
     }
-    TouchArea {
-        pointer-event(e) => {
-            if (e.kind == PointerEventKind.down) {
+    pinch := ScaleRotateGestureHandler {
+        started => {
+            root.pinch-scale = 1;
+            root.pinch-x = self.center.x;
+            root.pinch-y = self.center.y;
+        }
+        updated => {
+            // Two fingers moving together also move the map.
+            root.pan(self.center.x - root.pinch-x, self.center.y - root.pinch-y);
+            root.pinch-x = self.center.x;
+            root.pinch-y = self.center.y;
+            if self.scale > 0 && root.pinch-scale > 0 {
+                root.zoom-at(self.scale / root.pinch-scale, self.center.x, self.center.y);
+            }
+            root.pinch-scale = self.scale;
+        }
+        ended => { root.drag-resync = true; }
+        cancelled => { root.drag-resync = true; }
+
+        TouchArea {
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) {
+                    root.last-x = self.mouse-x;
+                    root.last-y = self.mouse-y;
+                    root.drag-resync = false;
+                }
+            }
+            moved => {
+                if pinch.active {
+                    return;
+                }
+                if root.drag-resync {
+                    root.drag-resync = false;
+                } else {
+                    root.pan(self.mouse-x - root.last-x, self.mouse-y - root.last-y);
+                }
                 root.last-x = self.mouse-x;
                 root.last-y = self.mouse-y;
             }
+            double-clicked => { root.zoom-at(2.0, self.mouse-x, self.mouse-y); }
         }
-        moved => {
-            root.pan(self.mouse-x - root.last-x, self.mouse-y - root.last-y);
-            root.last-x = self.mouse-x;
-            root.last-y = self.mouse-y;
-        }
-        double-clicked => { root.zoom(2.0); }
     }
     VerticalLayout {
         x: root.width - 60px;
@@ -305,7 +358,7 @@ export component AppWindow inherits Window {
     in property <string> map-subtitle;
     // "Live trains at 10:42: ..." when train positions are shown, else empty.
     in property <string> map-live;
-    // 0 = Trip (plan and options), 1 = Map, 2 = Saved trips.
+    // 0 = Trip (plan and options), 1 = Map, 2 = Saved trips, 3 = Settings.
     in-out property <int> tab;
 
     in property <[FavRow]> favourites;
@@ -316,6 +369,11 @@ export component AppWindow inherits Window {
     in property <bool> live-busy;
     in-out property <bool> key-editing;
     in-out property <string> key-text;
+    // Settings tab: what each planning setting is set to, in words.
+    in property <string> setting-cutoff;
+    in property <string> setting-change;
+    in property <string> setting-walk;
+    in property <bool> live-auto: true;
 
     callback download();
     callback import-local();
@@ -335,6 +393,7 @@ export component AppWindow inherits Window {
     callback map-resized(length, length);
     callback map-pan(length, length);
     callback map-zoom(float);
+    callback map-zoom-at(float, length, length);
     callback map-fit();
     callback toggle-favourite();
     callback plan-favourite(int, bool);
@@ -342,6 +401,9 @@ export component AppWindow inherits Window {
     callback refresh-live();
     callback save-key(string);
     callback clear-key();
+    // Steps a setting to its next choice: 0 change options, 1 change time, 2 walking pace,
+    // 3 live updates on or off.
+    callback setting-step(int);
 
     property <length> tabs-height: 48px;
     property <bool> popup-open;
@@ -401,6 +463,7 @@ export component AppWindow inherits Window {
             TabButton { text: "Trip"; active: root.tab == 0; clicked => { root.tab = 0; } }
             TabButton { text: "Map"; active: root.tab == 1; clicked => { root.tab = 1; } }
             TabButton { text: "Saved"; active: root.tab == 2; clicked => { root.tab = 2; } }
+            TabButton { text: "Settings"; active: root.tab == 3; clicked => { root.tab = 3; } }
         }
         Rectangle {
             y: root.top-inset + root.tabs-height - 1px;
@@ -431,53 +494,24 @@ export component AppWindow inherits Window {
                 if root.error != "": Text { text: root.error; color: Tone.bad; wrap: word-wrap; }
                 for w in root.warnings: Text { text: w; font-size: 12px; wrap: word-wrap; color: Palette.foreground.with-alpha(0.7); }
 
-                // Live delays: needs the user's own Transport Victoria API key.
-                Card {
-                    VerticalLayout {
-                        padding: 12px;
-                        spacing: 6px;
-                        HorizontalLayout {
-                            spacing: 8px;
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                alignment: center;
-                                Text { text: "Live delays"; font-weight: 600; color: Palette.foreground; }
-                                Text { text: root.live-status; font-size: 12px; wrap: word-wrap; color: Palette.foreground.with-alpha(0.75); }
-                            }
-                            if root.live-key-set && !root.key-editing: VerticalLayout {
-                                alignment: center;
-                                Button { text: "Refresh"; enabled: !root.live-busy; clicked => { root.refresh-live(); } }
-                            }
-                        }
-                        if !root.key-editing: HorizontalLayout {
-                            alignment: start;
-                            Button {
-                                text: root.live-key-set ? "Change API key" : "Add API key";
-                                clicked => { root.key-editing = true; }
-                            }
-                        }
-                        if root.key-editing: VerticalLayout {
-                            spacing: 6px;
-                            Text {
-                                text: "Paste the API key from your Transport Victoria Open Data account (My Account, Profile, API tokens). It is kept on this phone only.";
-                                wrap: word-wrap;
-                                font-size: 12px;
-                                color: Palette.foreground.with-alpha(0.8);
-                            }
-                            LineEdit {
-                                text <=> root.key-text;
-                                placeholder-text: "API key";
-                                changed has-focus => { root.typing-key = self.has-focus; }
-                            }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                alignment: start;
-                                Button { text: "Save"; primary: true; clicked => { root.save-key(root.key-text); root.key-editing = false; } }
-                                Button { text: "Cancel"; clicked => { root.key-editing = false; } }
-                                if root.live-key-set: Button { text: "Remove"; clicked => { root.clear-key(); root.key-editing = false; } }
-                            }
-                        }
+                // Live delays at a glance; the key itself is on the Settings tab.
+                if root.live-key-set: HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        text: "Live: " + root.live-status;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                        color: Palette.foreground.with-alpha(0.75);
                     }
+                    Button { text: "Refresh"; enabled: !root.live-busy; clicked => { root.refresh-live(); } }
+                }
+                if !root.live-key-set: Text {
+                    text: "Live delays are off. Add your API key on the Settings tab.";
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    color: Palette.foreground.with-alpha(0.75);
                 }
 
                 StationField {
@@ -724,12 +758,106 @@ export component AppWindow inherits Window {
                 resized(w, h) => { root.map-resized(w, h); }
                 pan(x, y) => { root.map-pan(x, y); }
                 zoom(f) => { root.map-zoom(f); }
+                zoom-at(f, x, y) => { root.map-zoom-at(f, x, y); }
                 fit => { root.map-fit(); }
             }
             if root.results.length == 0 || root.map-empty: Rectangle { vertical-stretch: 1; }
         }
 
         // Saved trips: tap Plan with just a time.
+        // Settings: the live API key, then how trips are planned.
+        if root.tab == 3: ScrollView {
+            y: root.top-inset + root.tabs-height;
+            height: root.height - root.top-inset - root.tabs-height;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 14px;
+                alignment: start;
+
+                Text { text: "Settings"; font-size: 24px; font-weight: 600; color: Palette.foreground; }
+
+                // Live delays: needs the user's own Transport Victoria API key.
+                Card {
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                Text { text: "Live delays"; font-weight: 600; color: Palette.foreground; }
+                                Text { text: root.live-status; font-size: 12px; wrap: word-wrap; color: Palette.foreground.with-alpha(0.75); }
+                            }
+                            if root.live-key-set && !root.key-editing: VerticalLayout {
+                                alignment: center;
+                                Button { text: "Refresh"; enabled: !root.live-busy; clicked => { root.refresh-live(); } }
+                            }
+                        }
+                        if !root.key-editing: HorizontalLayout {
+                            alignment: start;
+                            Button {
+                                text: root.live-key-set ? "Change API key" : "Add API key";
+                                clicked => { root.key-editing = true; }
+                            }
+                        }
+                        if root.key-editing: VerticalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: "Paste the API key from your Transport Victoria Open Data account (My Account, Profile, API tokens). It is kept on this phone only.";
+                                wrap: word-wrap;
+                                font-size: 12px;
+                                color: Palette.foreground.with-alpha(0.8);
+                            }
+                            LineEdit {
+                                text <=> root.key-text;
+                                placeholder-text: "API key";
+                                changed has-focus => { root.typing-key = self.has-focus; }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Button { text: "Save"; primary: true; clicked => { root.save-key(root.key-text); root.key-editing = false; } }
+                                Button { text: "Cancel"; clicked => { root.key-editing = false; } }
+                                if root.live-key-set: Button { text: "Remove"; clicked => { root.clear-key(); root.key-editing = false; } }
+                            }
+                        }
+                    }
+                }
+
+                Text { text: "Planning"; font-size: 16px; font-weight: 600; color: Palette.foreground; }
+                SettingRow {
+                    title: "Change options";
+                    value: root.setting-cutoff;
+                    clicked => { root.setting-step(0); }
+                }
+                SettingRow {
+                    title: "Time to change trains";
+                    value: root.setting-change;
+                    clicked => { root.setting-step(1); }
+                }
+                SettingRow {
+                    title: "Walking pace";
+                    value: root.setting-walk;
+                    clicked => { root.setting-step(2); }
+                }
+                Text { text: "Live info"; font-size: 16px; font-weight: 600; color: Palette.foreground; }
+                SettingRow {
+                    title: "Update by itself";
+                    value: root.live-auto
+                        ? "On: every 2 minutes for an hour after you plan"
+                        : "Off: only when you plan or tap Refresh";
+                    clicked => { root.setting-step(3); }
+                }
+                Text {
+                    text: "Tap a setting to step through its choices. Changes apply the next time you plan.";
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    color: Palette.foreground.with-alpha(0.7);
+                }
+            }
+        }
+
         if root.tab == 2: ScrollView {
             y: root.top-inset + root.tabs-height;
             height: root.height - root.top-inset - root.tabs-height;

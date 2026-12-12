@@ -206,6 +206,9 @@ private fun JourneyMapView(journey: JourneyMap, trains: List<Pair<Vehicle, Boole
         }
         mapView.addOnDidFailLoadingMapListener(onFail)
         mapView.getMapAsync { m ->
+            // Pinch and double-tap zoom, drag to move; no turning or tilting.
+            m.uiSettings.isZoomGesturesEnabled = true
+            m.uiSettings.isDoubleTapGesturesEnabled = true
             m.uiSettings.isRotateGesturesEnabled = false
             m.uiSettings.isTiltGesturesEnabled = false
             mapLibre = m
