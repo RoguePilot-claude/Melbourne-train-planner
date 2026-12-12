@@ -124,9 +124,8 @@ class WestallToUpfieldTest {
     @Test
     fun `comparison is sorted by arrival then changes`() {
         val rows = planner.compare(westall, upfield, leave)
-        val labels = rows.map { it.label }
-        assertEquals("Fastest", labels.first())
-        val body = rows.drop(1).filter { it.journey != null }
+        assertTrue(rows.first().fastest && rows.drop(1).none { it.fastest })
+        val body = rows.filter { it.journey != null }
         val keys = body.map { it.journey!!.arrival to it.journey.changes }
         assertEquals(keys.sortedWith(compareBy({ it.first }, { it.second })), keys)
         assertTrue(rows.any { it.interchanges == listOf(viaCaulfield) })

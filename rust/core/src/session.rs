@@ -25,7 +25,6 @@ pub struct OptionView {
     pub changes: String,
     pub wait: String,
     pub walk: String,
-    pub same_as_fastest: bool,
     pub fastest: bool,
     pub has_journey: bool,
     pub legs: Vec<LegView>,
@@ -137,7 +136,6 @@ impl Session {
             .map(|(i, r)| {
                 let mut v = OptionView {
                     label: r.label.clone(),
-                    same_as_fastest: r.same_as_fastest,
                     fastest: i == 0,
                     has_journey: r.journey.is_some(),
                     ..Default::default()
@@ -257,7 +255,8 @@ mod tests {
         // Every option shown is a trip that works: no empty rows.
         let rows = s.plan(d, "Westall", "Upfield", 7 * 3600 + 55 * 60).unwrap();
         assert!(rows.iter().all(|r| r.has_journey), "{rows:?}");
-        assert!(rows[1..].iter().any(|r| r.label == "Change at Arden, walk to North Melbourne" && r.same_as_fastest), "{rows:?}");
+        assert_eq!(rows[0].label, "Change at Arden, walk to North Melbourne", "{rows:?}");
+        assert!(rows[0].fastest && rows.iter().filter(|r| r.fastest).count() == 1);
         assert_eq!(s.date_range(), Some((Date::from_ymd(2026, 12, 1), Date::from_ymd(2026, 12, 31))));
         // Saturday: weekday service doesn't run.
         let sat = Date::from_ymd(2026, 12, 19);

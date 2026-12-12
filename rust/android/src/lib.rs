@@ -51,7 +51,7 @@ struct App {
     /// The leave-time box as it was after the last edit, to tell typing from deleting.
     time_text: String,
     /// The map of each option in the last plan, and which one is shown.
-    maps: Vec<(String, Option<JourneyMap>)>,
+    maps: Vec<MapEntry>,
     selected: usize,
     view: View,
     /// Set until the map has a size, so the journey is fitted once it does.
@@ -59,6 +59,14 @@ struct App {
 }
 
 type Shared = Arc<Mutex<App>>;
+
+/// What the Map tab shows for one option: its title, a line under it, and the drawing.
+#[derive(Clone)]
+struct MapEntry {
+    title: String,
+    subtitle: String,
+    map: Option<JourneyMap>,
+}
 
 pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint::PlatformError> {
     let _ = std::fs::create_dir_all(&data_dir);
@@ -81,7 +89,7 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
         fit_pending: false,
     }));
     refresh_date_label(&ui);
-    ui.set_options_note(format!("Plan compares the fastest trip with every place to change that gets you there within {REASONABLE_EXTRA_MINUTES} minutes of it.").into());
+    ui.set_options_note(format!("Plan lists every place to change that gets you there within {REASONABLE_EXTRA_MINUTES} minutes of the fastest trip, quickest first.").into());
 
     // Load the saved timetable in the background.
     {
@@ -328,7 +336,21 @@ fn plan(ui: &AppWindow, app: &Shared) {
             );
             {
                 let mut g = app.lock().unwrap();
-                g.maps = rows.iter().map(|r| (r.label.clone(), r.map.clone())).collect();
+                let n = rows.len();
+                g.maps = rows
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| MapEntry {
+                        title: r.label.clone(),
+                        subtitle: format!(
+                            "Option {} of {n}, arrive {}{}",
+                            i + 1,
+                            r.arrive,
+                            if r.fastest { ", fastest" } else { "" }
+                        ),
+                        map: r.map.clone(),
+                    })
+                    .collect();
                 g.selected = 0;
                 g.fit_pending = true;
             }
@@ -341,27 +363,26 @@ fn plan(ui: &AppWindow, app: &Shared) {
             ui.set_results(ModelRc::new(VecModel::from(Vec::<OptionRow>::new())));
             ui.set_result_note("".into());
             app.lock().unwrap().maps.clear();
-            ui.set_map_full(false);
         }
     }
 }
 
 /// Puts the selected option's title, legend and (once the map has a size) drawing on screen.
 fn show_selected_map(ui: &AppWindow, app: &Shared) {
-    let (title, legend, empty) = {
+    let (title, subtitle, legend, empty) = {
         let g = app.lock().unwrap();
         match g.maps.get(g.selected) {
-            Some((label, Some(m))) => (label.clone(), legend_rows(m), m.is_empty()),
-            Some((label, None)) => (label.clone(), Vec::new(), true),
-            None => (String::new(), Vec::new(), true),
+            Some(e) => match &e.map {
+                Some(m) => (e.title.clone(), e.subtitle.clone(), legend_rows(m), m.is_empty()),
+                None => (e.title.clone(), e.subtitle.clone(), Vec::new(), true),
+            },
+            None => (String::new(), String::new(), Vec::new(), true),
         }
     };
     ui.set_map_title(title.into());
+    ui.set_map_subtitle(subtitle.into());
     ui.set_map_legend(ModelRc::new(VecModel::from(legend)));
     ui.set_map_empty(empty);
-    if empty {
-        ui.set_map_full(false);
-    }
     draw_map(ui, app);
 }
 
@@ -385,7 +406,7 @@ fn draw_map(ui: &AppWindow, app: &Shared) {
     if g.view.width <= 0.0 || g.view.height <= 0.0 {
         return;
     }
-    let Some((_, Some(map))) = g.maps.get(g.selected).cloned() else { return };
+    let Some(map) = g.maps.get(g.selected).and_then(|e| e.map.clone()) else { return };
     if g.fit_pending {
         if let Some(b) = map.bounds() {
             // Room at the sides for the station names next to the end markers.
@@ -509,7 +530,6 @@ fn option_row(v: OptionView) -> OptionRow {
         changes: v.changes.into(),
         wait: v.wait.into(),
         walk: v.walk.into(),
-        same_as_fastest: v.same_as_fastest,
         fastest: v.fastest,
         has_journey: v.has_journey,
         legs: ModelRc::new(VecModel::from(

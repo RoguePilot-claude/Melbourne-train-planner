@@ -36,6 +36,8 @@ import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,7 +45,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,9 +77,36 @@ fun PlannerScreen(vm: PlannerViewModel) {
         if (uri != null) vm.importFile(uri)
     }
 
+    // Two tabs: Trip (plan and the options) and Map (the selected option, full size).
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+
     Scaffold { padding ->
+      Column(Modifier.fillMaxSize().padding(padding)) {
+        TabRow(selectedTabIndex = tab) {
+            Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Trip") })
+            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Map") })
+        }
+        if (tab == 1) {
+            val n = state.results.size
+            val sel = state.results.getOrNull(state.selected)
+            if (sel == null) {
+                Text("Plan a trip on the Trip tab to see it here.", Modifier.padding(16.dp))
+            } else {
+                JourneyMapPane(
+                    title = sel.label,
+                    subtitle = "Option ${state.selected + 1} of $n, arrive ${sel.journey?.arrival?.toClock() ?: "-"}" +
+                        if (sel.fastest) ", fastest" else "",
+                    map = state.map,
+                    canPrev = state.selected > 0,
+                    canNext = state.selected < n - 1,
+                    onPrev = { vm.select(state.selected - 1) },
+                    onNext = { vm.select(state.selected + 1) },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        } else
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
+            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
@@ -113,8 +144,8 @@ fun PlannerScreen(vm: PlannerViewModel) {
 
             item {
                 Text(
-                    "Plan compares the fastest trip with every place to change that gets you there " +
-                        "within $REASONABLE_EXTRA_MINUTES minutes of it.",
+                    "Plan lists every place to change that gets you there within " +
+                        "$REASONABLE_EXTRA_MINUTES minutes of the fastest trip, quickest first.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Button(
@@ -127,11 +158,13 @@ fun PlannerScreen(vm: PlannerViewModel) {
             val tt = state.timetable
             if (tt != null && state.results.isNotEmpty()) {
                 item { ComparisonTable(state.results, state.selected, vm::select) }
-                item { JourneyMapCard(state.results.getOrNull(state.selected)?.label.orEmpty(), state.map) }
-                itemsIndexed(state.results) { i, r -> OptionCard(r, tt, selected = i == state.selected) { vm.select(i) } }
+                itemsIndexed(state.results) { i, r ->
+                    OptionCard(r, tt, selected = i == state.selected, onSelect = { vm.select(i) }, onMap = { vm.select(i); tab = 1 })
+                }
             }
             item { Spacer(Modifier.padding(24.dp)) }
         }
+      }
     }
 }
 
@@ -266,7 +299,7 @@ private fun ComparisonTable(rows: List<RouteOption>, selected: Int, onSelect: (I
                     cells =
                     if (j == null) listOf(r.label, "-", "-", "no service", "", "", "")
                     else listOf(
-                        r.label + if (r.sameAsFastest) " (= fastest)" else "",
+                        r.label + if (r.fastest) " (fastest)" else "",
                         j.departure.toClock(),
                         j.arrival.toClock(),
                         "${j.durationSeconds / 60} min",
@@ -297,7 +330,7 @@ private fun TableRow(cells: List<String>, bold: Boolean = false, modifier: Modif
 }
 
 @Composable
-private fun OptionCard(option: RouteOption, tt: Timetable, selected: Boolean, onSelect: () -> Unit) {
+private fun OptionCard(option: RouteOption, tt: Timetable, selected: Boolean, onSelect: () -> Unit, onMap: () -> Unit) {
     Card(
         onClick = onSelect,
         enabled = option.journey != null,
@@ -307,7 +340,15 @@ private fun OptionCard(option: RouteOption, tt: Timetable, selected: Boolean, on
         ),
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(option.label + if (selected) "  (on the map)" else "", style = MaterialTheme.typography.titleSmall)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    if (option.fastest) {
+                        Text("Fastest", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    }
+                    Text(option.label, style = MaterialTheme.typography.titleSmall)
+                }
+                TextButton(onClick = onMap, enabled = option.journey != null) { Text("Map") }
+            }
             val j = option.journey
             if (j == null) {
                 Text("No trains fit this option after the chosen time.")

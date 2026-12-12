@@ -13,10 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Card
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -36,8 +33,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import au.trainplanner.routing.JourneyMap
@@ -105,54 +100,46 @@ private const val SOURCE = "journey"
 private const val TAG = "JourneyMap"
 
 /**
- * The selected journey on a map: each train leg in its line's colour along the track, walks
- * dashed, changes as white circles with names. Pan and zoom with the usual gestures;
- * "Full screen" opens a bigger copy.
+ * The Map tab: the selected option's journey over the whole network, filling the screen,
+ * with arrows to step through the options and the legend in the top left corner.
  */
 @Composable
-fun JourneyMapCard(title: String, map: JourneyMap?) {
-    var fullScreen by remember { mutableStateOf(false) }
-    Card {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Map: $title", style = MaterialTheme.typography.titleSmall)
-                    Text("Tap an option above to show it here.", style = MaterialTheme.typography.bodySmall)
-                }
-                TextButton(onClick = { fullScreen = true }, enabled = map != null) { Text("Full screen") }
+fun JourneyMapPane(
+    title: String,
+    subtitle: String,
+    map: JourneyMap?,
+    canPrev: Boolean,
+    canNext: Boolean,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onPrev, enabled = canPrev) { Text("‹", style = MaterialTheme.typography.titleLarge) }
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall)
             }
-            if (map == null || map.isEmpty) {
-                Box(Modifier.fillMaxWidth().height(80.dp), contentAlignment = Alignment.Center) {
-                    Text(if (map == null) "Loading the map…" else "No positions for these stations in the timetable.")
-                }
-            } else {
-                JourneyMapView(map, Modifier.fillMaxWidth().height(340.dp).clip(RoundedCornerShape(12.dp)))
-                MapLegend(map)
-            }
+            TextButton(onClick = onNext, enabled = canNext) { Text("›", style = MaterialTheme.typography.titleLarge) }
         }
-    }
-    if (fullScreen && map != null && !map.isEmpty) {
-        Dialog(onDismissRequest = { fullScreen = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Surface(Modifier.fillMaxSize()) {
-                Box {
-                    JourneyMapView(map, Modifier.fillMaxSize())
-                    FilledTonalButton(
-                        onClick = { fullScreen = false },
-                        modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(16.dp),
-                    ) { Text("Close") }
-                    // Top left, opposite Close: the bottom edge sits under the navigation bar.
-                    Surface(
-                        Modifier.align(Alignment.TopStart).statusBarsPadding().padding(16.dp),
-                        shape = RoundedCornerShape(8.dp),
-                        tonalElevation = 3.dp,
-                    ) { Box(Modifier.padding(8.dp)) { MapLegend(map) } }
-                }
+        if (map == null || map.isEmpty) {
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                Text(if (map == null) "Loading the map…" else "No positions for these stations in the timetable.")
+            }
+        } else {
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                JourneyMapView(map, Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)))
+                Surface(
+                    Modifier.align(Alignment.TopStart).padding(8.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    tonalElevation = 3.dp,
+                ) { Box(Modifier.padding(8.dp)) { MapLegend(map) } }
             }
         }
     }
 }
 
-/** One line per leg: its colour and what it is. */
 @Composable
 private fun MapLegend(map: JourneyMap) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {

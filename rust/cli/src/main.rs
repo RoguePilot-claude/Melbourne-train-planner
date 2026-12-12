@@ -101,12 +101,12 @@ fn main() {
                 })
                 .collect();
             vec![
-                RouteOption { label: "Fastest".into(), interchanges: vec![], journey: planner.fastest(from, to, time), same_as_fastest: false },
+                RouteOption { label: "Fastest".into(), interchanges: vec![], journey: planner.fastest(from, to, time), fastest: true },
                 RouteOption {
                     label: label_all(&pinned, tt),
                     journey: planner.via(from, to, time, &pinned),
                     interchanges: pinned,
-                    same_as_fastest: false,
+                    fastest: false,
                 },
             ]
         }
@@ -114,7 +114,7 @@ fn main() {
     let planned_ms = t1.elapsed().as_millis();
     println!("\n{} to {}, leaving after {} on {date}\n", tt.station(from).name, tt.station(to).name, clock(time));
     for r in &rows {
-        println!("== {}{}", r.label, if r.same_as_fastest { " (same as fastest)" } else { "" });
+        println!("== {}{}", r.label, if r.fastest && r.label != "Fastest" { "  (fastest)" } else { "" });
         match &r.journey {
             None => println!("   no service"),
             Some(j) => println!("{}", j.describe(tt).lines().map(|l| format!("   {l}")).collect::<Vec<_>>().join("\n")),

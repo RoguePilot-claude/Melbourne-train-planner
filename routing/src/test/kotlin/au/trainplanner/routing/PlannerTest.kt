@@ -104,13 +104,24 @@ class PlannerTest {
     }
 
     @Test
-    fun `comparison lists fastest first and flags the matching interchange`() {
+    fun `comparison puts the fastest change first instead of a separate Fastest row`() {
         val rows = planner.compare(id("Upfield"), id("Westall"), hm(7, 55))
-        assertEquals("Fastest", rows.first().label)
-        val mc = rows.first { it.interchanges == listOf(Interchange(id("Melbourne Central"), id("State Library"))) }
-        assertTrue(mc.sameAsFastest)
-        val arrivals = rows.drop(1).mapNotNull { it.journey?.arrival }
+        val best = assertNotNull(planner.fastest(id("Upfield"), id("Westall"), hm(7, 55)))
+        assertTrue(rows.none { it.label == "Fastest" })
+        assertEquals(listOf(Interchange(id("Melbourne Central"), id("State Library"))), rows.first().interchanges)
+        assertTrue(rows.first().fastest)
+        assertEquals(1, rows.count { it.fastest })
+        assertEquals(1, rows.count { it.journey?.legs == best.legs }, "the fastest trip is listed once")
+        val arrivals = rows.mapNotNull { it.journey?.arrival }
         assertEquals(arrivals.sorted(), arrivals)
+    }
+
+    @Test
+    fun `a direct train gets its own row at the top`() {
+        val rows = planner.compare(id("Upfield"), id("Flinders Street"), hm(7, 55))
+        assertEquals("Direct, no change", rows.first().label)
+        assertTrue(rows.first().fastest)
+        assertEquals(0, rows.first().journey?.changes)
     }
 
     @Test

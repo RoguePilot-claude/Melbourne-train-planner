@@ -57,17 +57,22 @@ pub fn label_all(ics: &[Interchange], tt: &Timetable) -> String {
         .join(", then ")
 }
 
-/// One row of the comparison. `journey == None` means no service fits.
+/// One row of the comparison. `journey == None` means no service fits (only for a route
+/// forced with `via`; the comparison leaves those out).
 #[derive(Clone, Debug)]
 pub struct RouteOption {
     pub label: String,
     pub interchanges: Vec<Interchange>,
     pub journey: Option<Journey>,
-    pub same_as_fastest: bool,
+    /// The quickest option: the top row of a comparison.
+    pub fastest: bool,
 }
 
 /// How much later than the fastest trip a change option may arrive and still be shown.
 pub const REASONABLE_EXTRA_MINUTES: i32 = 30;
+
+/// The label of a trip with no change of train.
+pub const DIRECT: &str = "Direct, no change";
 
 pub struct Planner<'a> {
     tt: &'a Timetable,
@@ -152,10 +157,13 @@ impl<'a> Planner<'a> {
         out
     }
 
-    /// Fastest first, then one row per place to change that works: sorted by arrival then
-    /// changes. A change that finds no trip, or arrives more than `max_extra_minutes` after
-    /// the fastest, is left out. Identical rows are merged; a row identical to the fastest
-    /// stays, flagged, so the station it changes at is still named.
+    /// One row per place to change that works, quickest first, with the first row marked
+    /// `fastest`. The overall fastest trip is always in the list: as the row for the change
+    /// it makes, or as a row of its own when no suggested change matches it (a direct
+    /// train, say). A change that finds no trip, or arrives more than `max_extra_minutes`
+    /// after the fastest, is left out, and rows that turn out to be the same trip are merged.
+    /// Ties are broken by fewer changes, then the router's own fastest pick, then less
+    /// walking, then the label, so the order never depends on hash iteration.
     pub fn compare(
         &self,
         origin: u32,
@@ -170,32 +178,38 @@ impl<'a> Planner<'a> {
         let ics = interchanges.unwrap_or_else(|| self.suggest_interchanges(origin, destination));
         let mut rows: Vec<RouteOption> = ics
             .into_iter()
-            .map(|ic| {
-                let journey = self.via(origin, destination, depart_after, std::slice::from_ref(&ic));
-                RouteOption { label: ic.label(tt), interchanges: vec![ic], journey, same_as_fastest: false }
+            .filter_map(|ic| {
+                let journey = self.via(origin, destination, depart_after, std::slice::from_ref(&ic))?;
+                if journey.changes() == 0 {
+                    // Staying on board through the "change" station: it's really a direct train.
+                    return Some(RouteOption { label: DIRECT.into(), interchanges: vec![], journey: Some(journey), fastest: false });
+                }
+                Some(RouteOption { label: ic.label(tt), interchanges: vec![ic], journey: Some(journey), fastest: false })
             })
             .filter(|row| row.journey.as_ref().is_some_and(|j| limit.is_none_or(|l| j.arrival() <= l)))
             .collect();
-        // Ties go by label, so the order never depends on hash iteration.
+        if let Some(b) = &best {
+            if !rows.iter().any(|r| r.journey.as_ref().is_some_and(|j| j.legs == b.legs)) {
+                let ics: Vec<Interchange> =
+                    b.interchanges().into_iter().map(|(alight, board)| Interchange { alight, board, board_line: None }).collect();
+                let label = if ics.is_empty() { DIRECT.to_string() } else { label_all(&ics, tt) };
+                rows.push(RouteOption { label, interchanges: ics, journey: Some(b.clone()), fastest: false });
+            }
+        }
+        let is_best = |r: &RouteOption| best.as_ref().is_some_and(|b| r.journey.as_ref().is_some_and(|j| j.legs == b.legs));
         rows.sort_by(|a, b| {
-            let key = |r: &RouteOption| match &r.journey {
-                Some(j) => (0, j.arrival(), j.changes()),
-                None => (1, 0, 0),
+            let key = |r: &RouteOption| {
+                let j = r.journey.as_ref().expect("rows without a trip were dropped");
+                (j.arrival(), j.changes(), !is_best(r), j.walk_seconds())
             };
             key(a).cmp(&key(b)).then_with(|| a.label.cmp(&b.label))
         });
         let mut seen: HashSet<Vec<Leg>> = HashSet::new();
-        let mut out = vec![RouteOption { label: "Fastest".into(), interchanges: vec![], journey: best.clone(), same_as_fastest: false }];
-        for mut row in rows {
-            if let Some(j) = &row.journey {
-                if !seen.insert(j.legs.clone()) {
-                    continue;
-                }
-                row.same_as_fastest = best.as_ref().is_some_and(|b| b.legs == j.legs);
-            }
-            out.push(row);
+        rows.retain(|r| seen.insert(r.journey.as_ref().map(|j| j.legs.clone()).unwrap_or_default()));
+        if let Some(first) = rows.first_mut() {
+            first.fastest = true;
         }
-        out
+        rows
     }
 }
 
@@ -389,8 +403,9 @@ mod tests {
     fn comparison_sorted_and_state_library_one_change() {
         let tt = westall_network();
         let rows = Planner::new(&tt).compare(id("Westall"), id("Upfield"), hm(7, 58), None, 45);
-        assert_eq!(rows[0].label, "Fastest");
-        let keys: Vec<_> = rows[1..].iter().filter_map(|r| r.journey.as_ref()).map(|j| (j.arrival(), j.changes())).collect();
+        assert!(rows[0].fastest && rows[1..].iter().all(|r| !r.fastest));
+        assert!(rows.iter().all(|r| r.label != "Fastest"), "no separate Fastest row");
+        let keys: Vec<_> = rows.iter().filter_map(|r| r.journey.as_ref()).map(|j| (j.arrival(), j.changes())).collect();
         let mut sorted = keys.clone();
         sorted.sort();
         assert_eq!(keys, sorted);
@@ -416,6 +431,29 @@ mod tests {
         assert!(labels(REASONABLE_EXTRA_MINUTES).contains(&town_hall));
         assert!(!labels(15).contains(&town_hall), "20 minutes later is past a 15 minute limit");
         assert!(labels(15).contains(&"Change at Caulfield, Frankston train".to_string()));
+    }
+
+    #[test]
+    fn the_fastest_trip_is_the_top_row_not_a_copy() {
+        let tt = westall_network();
+        let p = Planner::new(&tt);
+        let best = p.fastest(id("Westall"), id("Upfield"), hm(7, 58)).unwrap();
+        let rows = p.compare(id("Westall"), id("Upfield"), hm(7, 58), None, REASONABLE_EXTRA_MINUTES);
+        assert_eq!(rows[0].journey.as_ref().unwrap().legs, best.legs, "the router's pick wins a tie on arrival");
+        assert!(rows[0].label.starts_with("Change at"), "{}", rows[0].label);
+        let copies = rows.iter().filter(|r| r.journey.as_ref().unwrap().legs == best.legs).count();
+        assert_eq!(copies, 1, "the fastest trip is listed once");
+    }
+
+    #[test]
+    fn a_direct_train_gets_its_own_row_at_the_top() {
+        // From Westall to Town Hall the Cranbourne train goes straight there: no change
+        // suggestion matches that, so it is added as its own row.
+        let tt = westall_network();
+        let rows = Planner::new(&tt).compare(id("Westall"), id("Town Hall"), hm(7, 58), None, REASONABLE_EXTRA_MINUTES);
+        assert_eq!(rows[0].label, "Direct, no change");
+        assert!(rows[0].fastest);
+        assert_eq!(rows[0].journey.as_ref().unwrap().changes(), 0);
     }
 
     #[test]

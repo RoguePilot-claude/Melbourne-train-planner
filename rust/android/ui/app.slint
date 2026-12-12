@@ -17,7 +17,6 @@ export struct OptionRow {
     changes: string,
     wait: string,
     walk: string,
-    same-as-fastest: bool,
     fastest: bool,
     has-journey: bool,
     legs: [LegRow],
@@ -45,6 +44,26 @@ export struct MapMarker {
 export struct LegendRow {
     color: color,
     text: string,
+}
+
+// One of the two tabs at the top: Trip and Map.
+component TabButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked();
+    min-height: 48px;
+    Text {
+        text: root.text;
+        font-size: 15px;
+        font-weight: root.active ? 600 : 400;
+        color: root.active ? Palette.accent-background : Palette.foreground.with-alpha(0.75);
+    }
+    Rectangle {
+        y: parent.height - 3px;
+        height: 3px;
+        background: root.active ? Palette.accent-background : transparent;
+    }
+    TouchArea { clicked => { root.clicked(); } }
 }
 
 component Card inherits Rectangle {
@@ -234,7 +253,9 @@ export component AppWindow inherits Window {
     in property <[LegendRow]> map-legend;
     in property <string> map-scale;
     in property <bool> map-empty;
-    in-out property <bool> map-full;
+    in property <string> map-subtitle;
+    // 0 = Trip (plan and options), 1 = Map.
+    in-out property <int> tab;
 
     callback download();
     callback import-local();
@@ -255,9 +276,23 @@ export component AppWindow inherits Window {
     callback map-zoom(float);
     callback map-fit();
 
-    ScrollView {
+    property <length> tabs-height: 48px;
+
+    HorizontalLayout {
         y: root.top-inset;
-        height: root.height - root.top-inset;
+        height: root.tabs-height;
+        TabButton { text: "Trip"; active: root.tab == 0; clicked => { root.tab = 0; } }
+        TabButton { text: "Map"; active: root.tab == 1; clicked => { root.tab = 1; } }
+    }
+    Rectangle {
+        y: root.top-inset + root.tabs-height - 1px;
+        height: 1px;
+        background: Palette.border;
+    }
+
+    if root.tab == 0: ScrollView {
+        y: root.top-inset + root.tabs-height;
+        height: root.height - root.top-inset - root.tabs-height;
         VerticalLayout {
             padding: 16px;
             spacing: 14px;
@@ -372,39 +407,6 @@ export component AppWindow inherits Window {
                 }
             }
 
-            if root.results.length > 0: Card {
-                VerticalLayout {
-                    padding: 12px;
-                    spacing: 8px;
-                    HorizontalLayout {
-                        spacing: 8px;
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            Text { text: "Map: " + root.map-title; font-weight: 600; wrap: word-wrap; color: Palette.foreground; }
-                            Text { text: "Tap an option above to show it here."; font-size: 12px; color: Palette.foreground.with-alpha(0.7); }
-                        }
-                        Button { text: "Full screen"; enabled: !root.map-empty; clicked => { root.map-full = true; } }
-                    }
-                    if root.map-empty: Text {
-                        text: "No positions for these stations in the timetable.";
-                        wrap: word-wrap;
-                        color: Palette.foreground;
-                    }
-                    if !root.map-empty && !root.map-full: JourneyMap {
-                        height: 340px;
-                        network: root.map-network;
-                        lines: root.map-lines;
-                        markers: root.map-markers;
-                        scale-text: root.map-scale;
-                        resized(w, h) => { root.map-resized(w, h); }
-                        pan(x, y) => { root.map-pan(x, y); }
-                        zoom(f) => { root.map-zoom(f); }
-                        fit => { root.map-fit(); }
-                    }
-                    if !root.map-empty: Legend { rows: root.map-legend; }
-                }
-            }
-
             for r[i] in root.results: Card {
                 border-width: i == root.selected ? 2px : 0px;
                 border-color: Palette.accent-background;
@@ -412,12 +414,24 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     padding: 12px;
                     spacing: 6px;
-                    Text {
-                        text: r.label + (r.same-as-fastest ? "  (same as fastest)" : "");
-                        font-size: 15px;
-                        font-weight: 600;
-                        wrap: word-wrap;
-                        color: Palette.foreground;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            if r.fastest: Text { text: "Fastest"; font-size: 12px; font-weight: 600; color: Palette.accent-background; }
+                            Text { text: r.label; font-size: 15px; font-weight: 600; wrap: word-wrap; color: Palette.foreground; }
+                        }
+                        VerticalLayout {
+                            alignment: start;
+                            Button {
+                                text: "Map";
+                                clicked => {
+                                    root.select(i);
+                                    root.tab = 1;
+                                }
+                            }
+                        }
                     }
                     if !r.has-journey: Text { text: "No trains fit this option after the chosen time."; wrap: word-wrap; color: Palette.foreground; }
                     for l in r.legs: VerticalLayout {
@@ -437,14 +451,44 @@ export component AppWindow inherits Window {
         }
     }
 
-    // Full screen map, over everything (outside the scrolling page, so dragging moves the map).
-    if root.map-full: Rectangle {
-        background: Palette.background;
-        TouchArea {} // keeps taps from reaching the page underneath
-        JourneyMap {
-            y: root.top-inset;
-            height: root.height - root.top-inset;
-            border-radius: 0px;
+    // The Map tab: the selected option over the whole network, with arrows to step through
+    // the options. Outside any scrolling, so dragging moves the map.
+    if root.tab == 1: VerticalLayout {
+        y: root.top-inset + root.tabs-height;
+        height: root.height - root.top-inset - root.tabs-height;
+        padding: 8px;
+        padding-bottom: 56px; // clear of the gesture bar
+        spacing: 6px;
+        if root.results.length == 0: Text {
+            text: "Plan a trip on the Trip tab to see it here.";
+            wrap: word-wrap;
+            color: Palette.foreground;
+        }
+        if root.results.length > 0: HorizontalLayout {
+            spacing: 6px;
+            VerticalLayout {
+                alignment: center;
+                Button { text: "‹"; enabled: root.selected > 0; clicked => { root.select(root.selected - 1); } }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Text { text: root.map-title; font-weight: 600; wrap: word-wrap; color: Palette.foreground; }
+                Text { text: root.map-subtitle; font-size: 12px; wrap: word-wrap; color: Palette.foreground.with-alpha(0.75); }
+            }
+            VerticalLayout {
+                alignment: center;
+                Button { text: "›"; enabled: root.selected < root.results.length - 1; clicked => { root.select(root.selected + 1); } }
+            }
+        }
+        if root.results.length > 0 && root.map-empty: Text {
+            text: "No positions for these stations in the timetable.";
+            wrap: word-wrap;
+            color: Palette.foreground;
+        }
+        if root.results.length > 0 && !root.map-empty: Legend { rows: root.map-legend; }
+        if root.results.length > 0 && !root.map-empty: JourneyMap {
+            vertical-stretch: 1;
             network: root.map-network;
             lines: root.map-lines;
             markers: root.map-markers;
@@ -454,22 +498,7 @@ export component AppWindow inherits Window {
             zoom(f) => { root.map-zoom(f); }
             fit => { root.map-fit(); }
         }
-        Rectangle {
-            x: 12px;
-            y: root.top-inset + 12px;
-            width: min(root.width - 100px, legend.preferred-width + 16px);
-            height: legend.preferred-height + 16px;
-            border-radius: 8px;
-            background: Palette.alternate-background.with-alpha(0.92);
-            legend := Legend { x: 8px; y: 8px; rows: root.map-legend; }
-        }
-        Button {
-            x: root.width - self.width - 64px;
-            // Clear of the gesture bar at the bottom of the screen.
-            y: root.height - self.height - 72px;
-            text: "Close";
-            clicked => { root.map-full = false; }
-        }
+        if root.results.length == 0 || root.map-empty: Rectangle { vertical-stretch: 1; }
     }
 
     public function pick-date() {

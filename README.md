@@ -29,9 +29,10 @@ Needs Java 17 or newer. On Debian: `sudo apt install openjdk-17-jdk`.
    ```
    ./gradlew :gtfs:run --args="$HOME/Downloads/gtfs.zip Westall Upfield 08:00 2026-12-14"
    ```
-   Arguments: zip, from, to, leave-after time, date. It prints the fastest trip and one
-   block per change option: State Library/Melbourne Central, Town Hall/Flinders Street,
-   Arden/North Melbourne and Caulfield onto a Frankston train.
+   Arguments: zip, from, to, leave-after time, date. It prints one block per way of
+   making the trip, quickest first, with the top one marked "(fastest)": for example
+   State Library/Melbourne Central, Town Hall/Flinders Street, Arden/North Melbourne
+   and Caulfield onto a Frankston train.
 
    To pin your own changes, in order, add `--via` (separate changes with `;`,
    `Station:Line` boards that line, `A>B` walks from A to B):
@@ -97,12 +98,13 @@ every week or two.
 
 Pick From and To, type the leave time (digits only: 0830 becomes 08:30), choose
 Today, Tomorrow or any day the timetable covers with **Pick a date**, and press
-**Plan**. It shows the fastest trip, then every place to change that gets you there
-within 30 minutes of it (Caulfield onto a Frankston train, the Metro Tunnel walks,
-Flinders Street and so on); changes that don't work at that time are left out. The
-table shows leave, arrive, total, wait, walk and changes for each option, tapping a
-row shows it on the map, and the cards below list each leg. Both apps work the same
-way. The command-line tools still take `--via` to force a route.
+**Plan**. It lists every place to change that gets you there within 30 minutes of the
+fastest trip (Caulfield onto a Frankston train, the Metro Tunnel walks, Flinders
+Street and so on), quickest first, with the top one marked Fastest; changes that
+don't work at that time are left out. The table shows leave, arrive, total, wait, walk
+and changes for each option, and the cards below list each leg. The **Map** tab shows
+the selected option full size, with arrows to step through the others; the Map button
+on a card opens it straight on that option. Both apps work the same way. The command-line tools still take `--via` to force a route.
 
 ## 5. The Rust version (`rust/`)
 

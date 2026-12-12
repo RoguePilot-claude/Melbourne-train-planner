@@ -87,14 +87,14 @@ fun main(rawArgs: Array<String>) {
         planner.compare(from.index, to.index, time.toSecondOfDay())
     } else {
         listOf(
-            RouteOption("Fastest", emptyList(), planner.fastest(from.index, to.index, time.toSecondOfDay())),
+            RouteOption("Fastest", emptyList(), planner.fastest(from.index, to.index, time.toSecondOfDay()), fastest = true),
             RouteOption(pinned.label(tt), pinned, planner.via(from.index, to.index, time.toSecondOfDay(), pinned)),
         )
     }
     println("\n${from.name} to ${to.name}, leaving after $time on $date\n")
     for (r in rows) {
         val j = r.journey
-        println("== ${r.label}${if (r.sameAsFastest) " (same as fastest)" else ""}")
+        println("== ${r.label}${if (r.fastest && r.label != "Fastest") "  (fastest)" else ""}")
         if (j == null) println("   no service") else println(j.describe(tt).prependIndent("   "))
         println()
     }

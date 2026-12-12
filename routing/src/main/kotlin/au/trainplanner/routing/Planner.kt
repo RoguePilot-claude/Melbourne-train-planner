@@ -24,18 +24,24 @@ fun List<Interchange>.label(tt: Timetable): String =
     mapIndexed { i, ic -> ic.label(tt).let { if (i == 0) it else it.replaceFirstChar(Char::lowercase) } }
         .joinToString(", then ")
 
-/** One row of the side-by-side comparison. A null journey means no service fits. */
+/**
+ * One row of the side-by-side comparison. A null journey means no service fits (only for a
+ * route forced with [Planner.via]; the comparison leaves those out).
+ */
 data class RouteOption(
     val label: String,
-    /** The changes the user pinned for this row, in order. Empty for "Fastest". */
+    /** The changes this row makes, in order. Empty for a direct train. */
     val interchanges: List<Interchange>,
     val journey: Journey?,
-    /** True when these changes give exactly the same trains as the fastest trip. */
-    val sameAsFastest: Boolean = false,
+    /** The quickest option: the top row of a comparison. */
+    val fastest: Boolean = false,
 )
 
 /** How much later than the fastest trip a change option may arrive and still be shown. */
 const val REASONABLE_EXTRA_MINUTES = 30
+
+/** The label of a trip with no change of train. */
+const val DIRECT = "Direct, no change"
 
 class Planner(private val tt: Timetable) {
     private val router = ConnectionScanRouter(tt)
@@ -106,11 +112,13 @@ class Planner(private val tt: Timetable) {
     }
 
     /**
-     * The comparison the app shows: the overall fastest trip first, then one row per place
-     * to change that works, sorted by arrival time. A change that finds no trip, or arrives
-     * more than [maxExtraMinutes] after the fastest, is left out. Rows that turn out
-     * identical to each other are merged; a row identical to the fastest trip stays,
-     * flagged, so the station it changes at is still named.
+     * The comparison the app shows: one row per place to change that works, quickest first,
+     * with the first row marked [RouteOption.fastest]. The overall fastest trip is always in
+     * the list: as the row for the change it makes, or as a row of its own when no suggested
+     * change matches it (a direct train, say). A change that finds no trip, or arrives more
+     * than [maxExtraMinutes] after the fastest, is left out, and rows that turn out to be the
+     * same trip are merged. Ties go to fewer changes, then the router's own fastest pick,
+     * then less walking, then the label. The Rust planner does the same.
      */
     fun compare(
         origin: Int,
@@ -119,21 +127,31 @@ class Planner(private val tt: Timetable) {
         interchanges: List<Interchange> = suggestInterchanges(origin, destination),
         maxExtraMinutes: Int = REASONABLE_EXTRA_MINUTES,
     ): List<RouteOption> {
-        val bestJourney = fastest(origin, destination, departAfter)
-        val best = RouteOption("Fastest", emptyList(), bestJourney)
-        val limit = bestJourney?.let { it.arrival + maxExtraMinutes * 60 }
-        val rows = interchanges
-            .map { RouteOption(it.label(tt), listOf(it), via(origin, destination, departAfter, it)) }
-            .filter { row -> row.journey != null && (limit == null || row.journey.arrival <= limit) }
+        val best = fastest(origin, destination, departAfter)
+        val limit = best?.let { it.arrival + maxExtraMinutes * 60 }
+        val rows = interchanges.mapNotNull { ic ->
+            val j = via(origin, destination, departAfter, ic) ?: return@mapNotNull null
+            when {
+                limit != null && j.arrival > limit -> null
+                // Staying on board through the "change" station: it's really a direct train.
+                j.changes == 0 -> RouteOption(DIRECT, emptyList(), j)
+                else -> RouteOption(ic.label(tt), listOf(ic), j)
+            }
+        }.toMutableList()
+        if (best != null && rows.none { it.journey?.legs == best.legs }) {
+            val ics = best.interchanges.map { (alight, board) -> Interchange(alight, board) }
+            rows += RouteOption(if (ics.isEmpty()) DIRECT else ics.label(tt), ics, best)
+        }
+        val seen = HashSet<List<Leg>>()
+        return rows
             .sortedWith(
-                compareBy<RouteOption, Int?>(nullsLast()) { it.journey?.arrival }
-                    .thenBy { it.journey?.changes }
+                compareBy<RouteOption> { it.journey!!.arrival }
+                    .thenBy { it.journey!!.changes }
+                    .thenBy { it.journey!!.legs != best?.legs }
+                    .thenBy { it.journey!!.walkSeconds }
                     .thenBy { it.label },
             )
-        val seen = HashSet<List<Leg>>()
-        val unique = rows
-            .filter { it.journey == null || seen.add(it.journey.legs) }
-            .map { it.copy(sameAsFastest = it.journey != null && it.journey.legs == bestJourney?.legs) }
-        return listOf(best) + unique
+            .filter { seen.add(it.journey!!.legs) }
+            .mapIndexed { i, r -> if (i == 0) r.copy(fastest = true) else r }
     }
 }
