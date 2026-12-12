@@ -1,46 +1,69 @@
 package au.trainplanner.app.data.realtime
 
-import au.trainplanner.app.BuildConfig
-import com.google.transit.realtime.GtfsRealtime.FeedMessage
+import au.trainplanner.routing.LiveFeed
+import au.trainplanner.routing.LiveFeedReader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 /**
- * Phase 2: live delays from the Transport Victoria GTFS Realtime "Trip Updates - Metro Train"
- * feed. Not wired into the planner yet.
+ * Live delays, cancellations and service alerts from Transport Victoria's GTFS Realtime
+ * metro train feeds.
  *
- * The portal asks for the API key in a request header named KeyID and allows 24 calls a
- * minute. The key and the feed address come from local.properties (see README.md), so
- * nothing secret is in the source code.
+ * The feeds need the user's own free API key from the Transport Victoria Open Data portal.
+ * They type it into the app, which keeps it in its private storage on the phone; it is
+ * never in the source code or the APK. The portal allows 24 calls a minute; the app makes
+ * two (trip updates and service alerts) per refresh.
  */
-class RealtimeClient(private val http: OkHttpClient = OkHttpClient()) {
+class RealtimeClient(
+    private val http: OkHttpClient = OkHttpClient.Builder()
+        .callTimeout(15, TimeUnit.SECONDS)
+        .build(),
+) {
+    /** A refusal the user can act on, worded for the screen. */
+    class LiveError(message: String) : IOException(message)
 
-    val isConfigured: Boolean
-        get() = BuildConfig.TRANSPORT_VIC_API_KEY.isNotBlank() && BuildConfig.GTFSR_TRIP_UPDATES_URL.isNotBlank()
-
-    /** Returns trip_id to the latest known delay in seconds. */
-    suspend fun tripDelays(): Map<String, Int> = withContext(Dispatchers.IO) {
-        check(isConfigured) { "Add transportVicApiKey and gtfsrTripUpdatesUrl to local.properties" }
-        val request = Request.Builder()
-            .url(BuildConfig.GTFSR_TRIP_UPDATES_URL)
-            .header("KeyID", BuildConfig.TRANSPORT_VIC_API_KEY)
-            .build()
-        http.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("Realtime feed: HTTP ${response.code}")
-            val feed = FeedMessage.parseFrom(response.body!!.byteStream())
-            buildMap {
-                for (entity in feed.entityList) {
-                    if (!entity.hasTripUpdate()) continue
-                    val tu = entity.tripUpdate
-                    val delay = tu.stopTimeUpdateList.lastOrNull { it.hasArrival() && it.arrival.hasDelay() }
-                        ?.arrival?.delay
-                        ?: if (tu.hasDelay()) tu.delay else continue
-                    put(tu.trip.tripId, delay)
+    suspend fun fetch(key: String): LiveFeed = withContext(Dispatchers.IO) {
+        val fetchedAt = System.currentTimeMillis() / 1000
+        var feed = LiveFeed(fetchedAt)
+        for (url in listOf(LiveFeedReader.TRIP_UPDATES_URL, LiveFeedReader.SERVICE_ALERTS_URL)) {
+            val request = Request.Builder().url(url).apply {
+                // The portal's pages name the header KeyID and its API description
+                // Ocp-Apim-Subscription-Key, so send both.
+                for (h in LiveFeedReader.KEY_HEADERS) header(h, key)
+            }.build()
+            val bytes = try {
+                http.newCall(request).execute().use { response ->
+                    when {
+                        response.code == 401 || response.code == 403 -> throw LiveError(
+                            "The live feed turned the API key down (HTTP ${response.code}). Check it with Change API key.",
+                        )
+                        response.code == 429 -> throw LiveError("Too many live requests just now. Try Refresh in a minute.")
+                        !response.isSuccessful -> throw LiveError("The live feed had a problem (HTTP ${response.code}). Try Refresh later.")
+                    }
+                    val body = response.body ?: throw LiveError("The live feed sent nothing back.")
+                    if (body.contentLength() > MAX_BYTES) throw LiveError("The live feed sent more than expected.")
+                    body.bytes()
                 }
+            } catch (e: LiveError) {
+                throw e
+            } catch (e: IOException) {
+                throw LiveError("Couldn't reach the live feed: ${e.message ?: e.javaClass.simpleName}")
             }
+            val part = try {
+                LiveFeedReader.read(bytes, fetchedAt)
+            } catch (e: Exception) {
+                throw LiveError("Couldn't read the live feed: ${e.message}")
+            }
+            feed = with(LiveFeedReader) { feed + part }
         }
+        feed
+    }
+
+    private companion object {
+        const val MAX_BYTES = 32L shl 20
     }
 }

@@ -7,7 +7,9 @@
 
 pub mod date;
 pub mod gtfs;
+pub mod favourites;
 pub mod links;
+pub mod live;
 pub mod map;
 pub mod planner;
 pub mod router;

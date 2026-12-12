@@ -3,18 +3,23 @@
 //! onto Slint; tests drive them directly.
 
 use crate::links::WalkingLink;
+use crate::live::{journey_live, LiveFeed, LiveLevel};
 use crate::map::{journey_map, JourneyMap, TrackShapes};
 use crate::planner::{Planner, REASONABLE_EXTRA_MINUTES};
-use crate::timetable::{self, vehicle_name, Leg, Timetable};
+use crate::timetable::{self, is_bus, replacement_buses, vehicle_name, Journey, Leg, Timetable};
 use crate::{clock, links, Date, Feed, Seconds};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LegView {
+    /// "ride", "bus" (a replacement bus) or "walk".
     pub kind: &'static str,
     pub title: String,
     pub detail: String,
     pub note: String,
+    /// What the live feed says about this leg ("Running about 4 min late"), if anything.
+    pub live: String,
+    pub live_level: LiveLevel,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -27,6 +32,14 @@ pub struct OptionView {
     pub walk: String,
     pub fastest: bool,
     pub has_journey: bool,
+    /// When the first leg leaves, as seconds after midnight (for "leaves in 5 min").
+    pub depart_at: Seconds,
+    /// "Uses a replacement bus" style warning, empty when the trip is all trains.
+    pub bus_note: String,
+    pub live_summary: String,
+    pub live_level: LiveLevel,
+    /// Service alerts for this option: (headline, details).
+    pub alerts: Vec<(String, String)>,
     pub legs: Vec<LegView>,
     /// What to draw on the map for this option, if it has a journey.
     pub map: Option<JourneyMap>,
@@ -37,11 +50,13 @@ pub struct Session {
     shapes: Option<Arc<TrackShapes>>,
     links: Vec<WalkingLink>,
     built: Option<(Date, Timetable, Vec<String>)>,
+    /// The journeys behind the last plan, so live news can be laid over them later.
+    last_plan: Option<(Date, Vec<Option<Journey>>)>,
 }
 
 impl Default for Session {
     fn default() -> Self {
-        Session { feed: None, shapes: None, links: links::defaults(), built: None }
+        Session { feed: None, shapes: None, links: links::defaults(), built: None, last_plan: None }
     }
 }
 
@@ -130,7 +145,7 @@ impl Session {
             return Err("From and To are the same station".into());
         }
         let rows = Planner::new(tt).compare(a, b, time, None, REASONABLE_EXTRA_MINUTES);
-        Ok(rows
+        let views = rows
             .iter()
             .enumerate()
             .map(|(i, r)| {
@@ -147,13 +162,46 @@ impl Session {
                     v.wait = (j.wait_seconds() / 60).to_string();
                     v.walk = (j.walk_seconds() / 60).to_string();
                     v.legs = j.legs.iter().map(|l| leg_view(tt, l)).collect();
+                    v.depart_at = j.departure();
+                    let buses = replacement_buses(tt, j);
+                    if !buses.is_empty() {
+                        let names: Vec<&str> = buses.iter().map(|b| b.strip_suffix(" replacement bus").unwrap_or(b)).collect();
+                        v.bus_note = format!("Replacement bus: {}", names.join(", "));
+                    }
                     v.map = Some(journey_map(j, tt, shapes.as_deref()));
                 } else {
                     v.arrive = "-".into();
                 }
                 v
             })
-            .collect())
+            .collect();
+        self.last_plan = Some((date, rows.into_iter().map(|r| r.journey).collect()));
+        Ok(views)
+    }
+
+    /// Lays live news over the options of the last plan (same order as [Session::plan]
+    /// returned them). Clears it when `feed` is None.
+    pub fn apply_live(&mut self, views: &mut [OptionView], feed: Option<&LiveFeed>) {
+        let Some((date, journeys)) = self.last_plan.clone() else { return };
+        let Some(tt) = self.tt(date) else { return };
+        for (v, j) in views.iter_mut().zip(&journeys) {
+            v.live_summary.clear();
+            v.live_level = LiveLevel::None;
+            v.alerts.clear();
+            for l in &mut v.legs {
+                l.live.clear();
+                l.live_level = LiveLevel::None;
+            }
+            let (Some(feed), Some(j)) = (feed, j) else { continue };
+            let live = journey_live(j, tt, feed);
+            v.live_summary = live.summary;
+            v.live_level = live.level;
+            v.alerts = live.alerts.into_iter().map(|a| (a.header, a.description)).collect();
+            for (l, ll) in v.legs.iter_mut().zip(live.legs) {
+                l.live = ll.note;
+                l.live_level = ll.level;
+            }
+        }
     }
 }
 
@@ -171,7 +219,7 @@ fn leg_view(tt: &Timetable, leg: &Leg) -> LegView {
                 .collect::<Vec<_>>()
                 .join("\n");
             LegView {
-                kind: "ride",
+                kind: if is_bus(tt, leg) { "bus" } else { "ride" },
                 title: format!(
                     "{}  {} to {}",
                     clock(start),
@@ -187,13 +235,14 @@ fn leg_view(tt: &Timetable, leg: &Leg) -> LegView {
                     if stops == 1 { "" } else { "s" }
                 ),
                 note,
+                ..Default::default()
             }
         }
         Leg::Walk { from, to, start, end } => LegView {
             kind: "walk",
             title: format!("{}  Walk to {}", clock(start), tt.station(to).name),
             detail: format!("{} → {}, {} min", tt.station(from).name, tt.station(to).name, (end - start) / 60),
-            note: String::new(),
+            ..Default::default()
         },
     }
 }
@@ -257,6 +306,22 @@ mod tests {
         assert!(rows.iter().all(|r| r.has_journey), "{rows:?}");
         assert_eq!(rows[0].label, "Change at Arden, walk to North Melbourne", "{rows:?}");
         assert!(rows[0].fastest && rows.iter().filter(|r| r.fastest).count() == 1);
+        assert_eq!(rows[0].depart_at, 8 * 3600);
+        assert_eq!(rows[0].bus_note, "", "all trains");
+        // Live news: the joined Cranbourne/Sunbury train is 2 min late (its second part's id
+        // counts too) and the Upfield train is cancelled.
+        let mut rows = rows;
+        let mut feed = crate::live::LiveFeed::default();
+        feed.delays.insert("s1".into(), crate::live::TripDelay { next: Some(120), ..Default::default() });
+        feed.cancelled.insert("u1".into());
+        s.apply_live(&mut rows, Some(&feed));
+        assert_eq!(rows[0].legs[0].live, "Running about 2 min late");
+        assert_eq!(rows[0].legs.last().unwrap().live, "Cancelled");
+        assert_eq!(rows[0].live_summary, "A train on this trip is cancelled");
+        assert_eq!(rows[0].live_level, LiveLevel::Problem);
+        s.apply_live(&mut rows, None);
+        assert_eq!(rows[0].live_summary, "");
+        assert!(rows[0].legs.iter().all(|l| l.live.is_empty()));
         assert_eq!(s.date_range(), Some((Date::from_ymd(2026, 12, 1), Date::from_ymd(2026, 12, 31))));
         // Saturday: weekday service doesn't run.
         let sat = Date::from_ymd(2026, 12, 19);

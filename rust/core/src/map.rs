@@ -30,6 +30,8 @@ const M_PER_DEG_LAT_X: f64 = 111_320.0;
 pub const SIMPLIFY_METRES: f64 = 10.0;
 
 pub const WALK_COLOR: u32 = 0xFF5F_6368;
+/// Replacement buses are always this orange, whatever line they replace, so they stand out.
+pub const BUS_COLOR: u32 = 0xFFEF_6C00;
 pub const DEFAULT_LINE_COLOR: u32 = 0xFF00_72CE;
 
 fn kx_at(lat: f64) -> f64 {
@@ -411,7 +413,8 @@ pub fn journey_map(journey: &crate::Journey, tt: &Timetable, shapes: Option<&Tra
                     if points.len() >= 2 {
                         let name = tt.line_name(l).to_string();
                         let kind = if is_replacement_bus(&name) { MapLegKind::Bus } else { MapLegKind::Train };
-                        out.push(MapLeg { kind, line: Some(name), color: color_of(l), points: points.to_vec() });
+                        let color = if kind == MapLegKind::Bus { BUS_COLOR } else { color_of(l) };
+                        out.push(MapLeg { kind, line: Some(name), color, points: points.to_vec() });
                     }
                 };
                 for c in ride_connections(tt, leg) {

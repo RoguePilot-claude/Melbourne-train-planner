@@ -54,9 +54,10 @@ build skips the `app` module and prints a note, so the PC check works on its own
    ```
    # Override the timetable download address if the portal changes it
    gtfsScheduleUrl=https://opendata.transport.vic.gov.au/...
-   # Phase 2, live delays: key from a free Transport Victoria Open Data Portal account
+   # Development only: a live-feed key built into your own debug builds. Normal use is
+   # to type the key into the app (see "Live delays" below), so leave this out of any
+   # build you share.
    transportVicApiKey=your-key
-   gtfsrTripUpdatesUrl=address from the Metro Train Trip Updates OpenAPI file
    ```
    See `local.properties.example`.
 4. Run on your Pixel (USB debugging on) or an emulator: Run ▶ `app`.
@@ -105,6 +106,34 @@ don't work at that time are left out. The table shows leave, arrive, total, wait
 and changes for each option, and the cards below list each leg. The **Map** tab shows
 the selected option full size, with arrows to step through the others; the Map button
 on a card opens it straight on that option. Both apps work the same way. The command-line tools still take `--via` to force a route.
+
+More on the Trip tab:
+
+- **Replacement buses** are orange: a BUS banner on the option, an orange bar and
+  "Replacement bus" label on the leg, and an orange dashed line on the map.
+- **Later trains** plans again from a minute after the top option leaves.
+- **Leaves in N min** shows on each option when it's for today.
+- **☆ Save trip** keeps From and To on the **Saved** tab, where you set a time and tap
+  **Plan**, or **Way back** for the reverse trip. The last trip you planned is filled
+  in when the app opens.
+- The phone's **back button** goes back to the Trip tab (and closes the date picker or
+  key box) before it closes the app.
+
+### Live delays
+
+Each option can show live delays, cancellations, changes you may miss because a train is
+late, and service alerts (works, buses replacing trains) for the lines and stations it
+uses. This comes from Transport Victoria's GTFS Realtime metro train feeds, which need a
+free API key of your own:
+
+1. Make a free account at https://opendata.transport.vic.gov.au and log in.
+2. Open **My Account**, then **Profile**, then **API tokens**, and copy your key.
+3. In the app, tap **Add API key** in the Live delays box and paste it.
+
+The key is kept in the app's private storage on the phone only; it is never in the
+code, the repository or the APK. Live info shows on today's options, refreshes when you
+plan, with **Refresh**, and every two minutes for an hour after planning. The feeds allow
+24 requests a minute and the app makes two per refresh.
 
 ## 5. The Rust version (`rust/`)
 

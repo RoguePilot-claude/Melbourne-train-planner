@@ -16,15 +16,21 @@ Checked on 11 December 2026. Each fact says where it was read.
   The download address on the page at the time of writing is the app's default
   (`gtfsScheduleUrl` in local.properties overrides it).
 
-## Live delays (phase 2): GTFS Realtime
+## Live delays: GTFS Realtime (used by both apps)
 
 - Dataset "GTFS Realtime" on the same portal:
   https://opendata.transport.vic.gov.au/dataset/gtfs-realtime
 - Metro Train has three feeds: Trip Updates, Vehicle Positions and Service Alerts.
   Protocol Buffers, GTFS-R standard.
-- Needs an API key from a free portal account, sent in a request header named `KeyID`.
-  Limit: 24 calls per 60 seconds. The exact feed addresses are in each resource's
-  OpenAPI file on the portal.
+- Needs an API key from a free portal account (My Account, Profile, API tokens). The
+  dataset page names the header `KeyID`; the OpenAPI files name it
+  `Ocp-Apim-Subscription-Key`. The apps send both. Limit: 24 calls per 60 seconds.
+- Addresses used (from the OpenAPI files):
+  `https://api.opendata.transport.vic.gov.au/opendata/public-transport/gtfs/realtime/v1/metro/trip-updates`
+  and `.../metro/service-alerts`.
+- The apps match live trips to timetable trips by GTFS `trip_id`, and stops by
+  `stop_id`. That the realtime ids equal the schedule ids is the GTFS-R standard but has
+  not been checked against the live feed yet (it needs a key).
 - The portal moved API access to its own accounts in 2025; old keys from the previous
   developer portal stopped working on 30 September (portal news item "Consolidating
   Access to Transport APIs").

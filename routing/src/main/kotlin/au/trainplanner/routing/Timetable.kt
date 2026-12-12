@@ -105,6 +105,14 @@ class Timetable(
         }
     }
 
+    /**
+     * Every GTFS stop id (platforms and stations) to the station it belongs to, and every
+     * route id to the line name it is shown as. Filled in by the timetable builder; the live
+     * feed names stops and routes by these ids.
+     */
+    var stopStation: Map<String, Int> = emptyMap()
+    var routeLine: Map<String, String> = emptyMap()
+
     fun station(index: Int): Station = stations[index]
 
     /** Finds a station by name, ignoring case and words like "Station". */

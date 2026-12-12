@@ -4,6 +4,6 @@
 # Optional: override the GTFS Schedule download address.
 # gtfsScheduleUrl=<the gtfs.zip download address from the GTFS Schedule dataset page>
 
-# Phase 2, live delays (Transport Victoria Open Data Portal account, header KeyID).
+# Development only: a live-delay API key built into your own debug builds. Normally you
+# type the key into the app instead (see README, "Live delays").
 # transportVicApiKey=
-# gtfsrTripUpdatesUrl=

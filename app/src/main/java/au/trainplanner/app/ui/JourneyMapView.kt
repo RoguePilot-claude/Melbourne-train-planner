@@ -148,7 +148,7 @@ private fun MapLegend(map: JourneyMap) {
                 Box(Modifier.size(width = 18.dp, height = 6.dp).background(Color(leg.color), RoundedCornerShape(3.dp)))
                 val what = when (leg.kind) {
                     MapLegKind.WALK -> "Walk (dashed)"
-                    MapLegKind.BUS -> "${leg.line} (dashed)"
+                    MapLegKind.BUS -> "Replacement bus: ${leg.line?.removeSuffix(" replacement bus") ?: "bus"} (orange, dashed)"
                     MapLegKind.TRAIN -> "${leg.line} train"
                 }
                 Text("  $what", style = MaterialTheme.typography.bodySmall)

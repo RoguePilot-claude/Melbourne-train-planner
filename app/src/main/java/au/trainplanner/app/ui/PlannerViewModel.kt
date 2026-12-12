@@ -1,12 +1,19 @@
 package au.trainplanner.app.ui
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import au.trainplanner.app.BuildConfig
 import au.trainplanner.app.TrainPlannerApp
 import au.trainplanner.app.data.importer.ImportProgress
+import au.trainplanner.app.data.realtime.RealtimeClient
+import au.trainplanner.routing.Favourite
+import au.trainplanner.routing.Favourites
+import au.trainplanner.routing.LiveFeed
+import au.trainplanner.routing.OptionLive
+import au.trainplanner.routing.live
 import au.trainplanner.routing.JourneyMap
 import au.trainplanner.routing.Planner
 import au.trainplanner.routing.RouteOption
@@ -18,6 +25,7 @@ import au.trainplanner.routing.toMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -51,6 +59,14 @@ data class PlannerUiState(
     /** The selected option's journey, ready to draw; null while there is none. */
     val map: JourneyMap? = null,
     val timetable: Timetable? = null,
+    /** The day [results] were planned for. */
+    val resultsDate: LocalDate? = null,
+    val favourites: List<Favourite> = emptyList(),
+    /** Live info for each of [results] (null where there's none), for today's options only. */
+    val live: List<OptionLive?> = emptyList(),
+    val liveStatus: String = "",
+    val liveKeySet: Boolean = false,
+    val liveBusy: Boolean = false,
 )
 
 private fun clock(t: LocalTime) = "%02d:%02d".format(t.hour, t.minute)
@@ -62,9 +78,43 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
     private var loadJob: Job? = null
     val state: StateFlow<PlannerUiState> = _state
 
+    private val prefs = app.getSharedPreferences("planner", Context.MODE_PRIVATE)
+    private val realtime = RealtimeClient()
+    private var liveFeed: LiveFeed? = null
+    private var liveAtMillis = 0L
+    private var plannedAtMillis = 0L
+    /** Station names to pick once the day's timetable is loaded (last trip, or a saved one). */
+    private var pendingFrom: String? = prefs.getString(LAST_FROM, null)
+    private var pendingTo: String? = prefs.getString(LAST_TO, null)
+
     init {
+        // The key is the user's own, typed into the app; a key in local.properties is only a
+        // fallback for development builds.
+        val key = liveKey()
+        _state.update {
+            it.copy(
+                favourites = Favourites.decode(prefs.getString(FAVOURITES, "") ?: ""),
+                liveKeySet = key.isNotBlank(),
+                liveStatus = if (key.isBlank()) {
+                    "Off. Add a free Transport Victoria API key to see delays, cancellations and disruptions on today's trips."
+                } else "On. Live info shows on today's trips.",
+            )
+        }
         refreshFeed()
+        // Keep live info fresh while today's options are showing, for an hour after planning.
+        viewModelScope.launch {
+            while (true) {
+                delay(30_000)
+                val s = _state.value
+                val now = System.currentTimeMillis()
+                if (liveKey().isNotBlank() && !s.liveBusy && s.resultsDate == LocalDate.now() &&
+                    now - plannedAtMillis < LIVE_FOR_MS && now - liveAtMillis >= LIVE_EVERY_MS
+                ) refreshLive()
+            }
+        }
     }
+
+    private fun liveKey(): String = prefs.getString(LIVE_KEY, null)?.takeIf { it.isNotBlank() } ?: BuildConfig.TRANSPORT_VIC_API_KEY
 
     fun downloadTimetable() = runImport("Downloading timetable") { progress ->
         deps.importer.importFromUrl(BuildConfig.GTFS_SCHEDULE_URL, progress)
@@ -134,14 +184,17 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
             val served = HashSet<Int>().apply { tt.connections.forEach { add(it.from); add(it.to) } }
             _state.update { s ->
                 fun same(st: Station?) = st?.let { o -> tt.stations.firstOrNull { it.gtfsId == o.gtfsId } }
+                val stations = tt.stations.filter { it.index in served }.sortedBy { it.name }
                 s.copy(
                     timetable = tt,
                     warnings = build.warnings,
-                    stations = tt.stations.filter { it.index in served }.sortedBy { it.name },
-                    origin = same(s.origin),
-                    destination = same(s.destination),
+                    stations = stations,
+                    origin = pendingFrom?.let { named(stations, it) } ?: same(s.origin),
+                    destination = pendingTo?.let { named(stations, it) } ?: same(s.destination),
                 )
             }
+            pendingFrom = null
+            pendingTo = null
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -152,11 +205,121 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setOrigin(station: Station) = _state.update { it.copy(origin = station, results = emptyList()) }
+    fun setOrigin(station: Station) = _state.update { it.copy(origin = station, results = emptyList(), live = emptyList()) }
 
-    fun setDestination(station: Station) = _state.update { it.copy(destination = station, results = emptyList()) }
+    fun setDestination(station: Station) = _state.update { it.copy(destination = station, results = emptyList(), live = emptyList()) }
 
-    fun swap() = _state.update { it.copy(origin = it.destination, destination = it.origin, results = emptyList()) }
+    fun swap() = _state.update { it.copy(origin = it.destination, destination = it.origin, results = emptyList(), live = emptyList()) }
+
+    /** Saves the trip in From and To, or takes it off the saved list if it's there. */
+    fun toggleFavourite() {
+        val s = _state.value
+        val o = s.origin ?: return
+        val d = s.destination ?: return
+        val f = Favourite(o.name, d.name)
+        val list = if (Favourites.contains(s.favourites, o.name, d.name)) Favourites.remove(s.favourites, f)
+        else Favourites.add(s.favourites, f)
+        saveFavourites(list)
+    }
+
+    fun removeFavourite(f: Favourite) = saveFavourites(Favourites.remove(_state.value.favourites, f))
+
+    private fun saveFavourites(list: List<Favourite>) {
+        prefs.edit().putString(FAVOURITES, Favourites.encode(list)).apply()
+        _state.update { it.copy(favourites = list) }
+    }
+
+    /** Plans a saved trip (or its way back) at the time in the box. */
+    fun planFavourite(f: Favourite, reverse: Boolean) {
+        val (from, to) = if (reverse) f.to to f.from else f.from to f.to
+        val s = _state.value
+        val o = named(s.stations, from)
+        val d = named(s.stations, to)
+        if (o == null || d == null) {
+            _state.update { it.copy(error = "Couldn't find ${if (o == null) from else to} in the timetable for ${s.date}.") }
+            return
+        }
+        _state.update { it.copy(origin = o, destination = d) }
+        plan()
+    }
+
+    /** The trains after the top option: plans again from a minute after it leaves. */
+    fun later() {
+        val s = _state.value
+        val j = s.results.firstOrNull()?.journey ?: return
+        var next = j.departure + 60
+        if (next >= DAY) {
+            next -= DAY
+            _state.update { it.copy(timeText = clock(LocalTime.ofSecondOfDay(next.toLong()))) }
+            setDate(s.date.plusDays(1))
+            viewModelScope.launch {
+                loadJob?.join()
+                plan()
+            }
+        } else {
+            _state.update { it.copy(timeText = clock(LocalTime.ofSecondOfDay(next.toLong()))) }
+            plan()
+        }
+    }
+
+    fun saveLiveKey(key: String) {
+        val k = key.trim()
+        if (k.isEmpty()) return
+        prefs.edit().putString(LIVE_KEY, k).apply()
+        liveFeed = null
+        _state.update { it.copy(liveKeySet = true, liveStatus = "Key saved. Checking it…") }
+        refreshLive()
+    }
+
+    fun clearLiveKey() {
+        prefs.edit().remove(LIVE_KEY).apply()
+        liveFeed = null
+        _state.update {
+            it.copy(
+                liveKeySet = liveKey().isNotBlank(),
+                liveStatus = "Off. The key was removed from this phone.",
+                live = emptyList(),
+            )
+        }
+    }
+
+    /** Gets both live feeds, then shows them on today's options. */
+    fun refreshLive() {
+        val key = liveKey()
+        if (key.isBlank() || _state.value.liveBusy) return
+        liveAtMillis = System.currentTimeMillis()
+        _state.update { it.copy(liveBusy = true, liveStatus = "Getting live info…") }
+        viewModelScope.launch {
+            try {
+                val feed = realtime.fetch(key)
+                liveFeed = feed
+                val alerts = feed.alerts.count { it.activeAt(feed.fetchedAt) }
+                val today = _state.value.resultsDate?.let { it == LocalDate.now() } ?: true
+                val status = "Live info from ${clock(LocalTime.now())}" + when (alerts) {
+                    0 -> ", no service alerts on the network."
+                    1 -> ", 1 service alert on the network."
+                    else -> ", $alerts service alerts on the network."
+                } + if (today) "" else " Live info only shows on today's trips."
+                _state.update { it.copy(liveStatus = status) }
+                applyLive()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(liveStatus = e.message ?: "Live info failed. Try Refresh later.") }
+            } finally {
+                _state.update { it.copy(liveBusy = false) }
+            }
+        }
+    }
+
+    private suspend fun applyLive() {
+        val s = _state.value
+        val tt = s.timetable
+        val feed = liveFeed
+        val rows: List<OptionLive?> = if (tt == null || feed == null || s.resultsDate != LocalDate.now()) emptyList()
+        else withContext(Dispatchers.Default) { s.results.map { r -> r.journey?.live(tt, feed) } }
+        _state.update { if (it.results === s.results) it.copy(live = rows) else it }
+    }
 
     /** Tidies each edit of the leave-time box: digits only, colon added after the hour. */
     fun editTime(input: String) = _state.update { it.copy(timeText = timeEntry(it.timeText, input)) }
@@ -193,8 +356,13 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
             // REASONABLE_EXTRA_MINUTES of it.
             val rows = withContext(Dispatchers.Default) { Planner(tt).compare(o.index, d.index, departAfter) }
             val first = rows.indexOfFirst { it.journey != null }.coerceAtLeast(0)
-            _state.update { it.copy(results = rows, busy = null, selected = first, map = null) }
+            _state.update { it.copy(results = rows, busy = null, selected = first, map = null, resultsDate = s.date, live = emptyList()) }
+            prefs.edit().putString(LAST_FROM, o.name).putString(LAST_TO, d.name).apply()
+            plannedAtMillis = System.currentTimeMillis()
             showOnMap(first)
+            if (s.date == LocalDate.now() && liveKey().isNotBlank()) {
+                if (System.currentTimeMillis() - liveAtMillis >= 60_000) refreshLive() else applyLive()
+            }
         }
     }
 
@@ -220,4 +388,19 @@ class PlannerViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { if (it.selected == index && it.results === s.results) it.copy(map = map) else it }
         }
     }
+
+    private companion object {
+        const val FAVOURITES = "favourites"
+        const val LAST_FROM = "last_from"
+        const val LAST_TO = "last_to"
+        const val LIVE_KEY = "live_key"
+        const val DAY = 24 * 3600
+        const val LIVE_EVERY_MS = 120_000L
+        const val LIVE_FOR_MS = 60 * 60_000L
+    }
+}
+
+private fun named(stations: List<Station>, name: String): Station? {
+    val n = Timetable.normaliseName(name)
+    return stations.firstOrNull { Timetable.normaliseName(it.name) == n }
 }

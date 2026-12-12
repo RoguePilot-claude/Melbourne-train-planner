@@ -162,6 +162,8 @@ object TimetableBuilder {
         val lineColors = HashMap<String, Int>()
         for (r in gtfs.routes) parseGtfsColor(r.color)?.let { lineColors.putIfAbsent(lineName(r, r.id), it) }
         val tt = Timetable(stations, trips, connections, footpaths, changeTimes, lineColors)
+        tt.stopStation = buildMap { for (st in gtfs.stops) stationIndex[stationIdOf(st.id)]?.let { put(st.id, it) } }
+        tt.routeLine = gtfs.routes.associate { it.id to lineName(it, it.id) }
         return TimetableBuild(tt, warnings)
     }
 

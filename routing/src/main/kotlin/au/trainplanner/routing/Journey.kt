@@ -73,3 +73,10 @@ fun Journey.describe(tt: Timetable): String = buildString {
 /** "Upfield" becomes "Upfield train"; a replacement bus keeps its own name. */
 fun vehicleName(line: String): String =
     if (line.contains("bus", ignoreCase = true)) line else "$line train"
+
+/** The replacement buses this journey uses, by name ("Upfield replacement bus"), in order. */
+fun Journey.replacementBuses(tt: Timetable): List<String> =
+    rides.flatMap { r -> tt.rideSegments(r).map { it.first } }.filter(Timetable::isReplacementBus).distinct()
+
+/** True when this ride starts on a replacement bus rather than a train. */
+fun Timetable.isBus(ride: Leg.Ride): Boolean = Timetable.isReplacementBus(rideSegments(ride).first().first)

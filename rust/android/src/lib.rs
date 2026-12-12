@@ -5,11 +5,18 @@
 //! (2/google_transit.zip), parses it and saves a ~12 MB cache that loads in well under a
 //! second on later starts. "Import zip" takes the newest .zip in the app's external files
 //! folder (Android/data/au.trainplanner.rust/files), for copying a zip over from a PC.
+//!
+//! Live delays come from Transport Victoria's GTFS Realtime feeds, which need the user's
+//! own free API key. They type it into the app; it's kept in the app's private storage
+//! only, never in the code or the APK.
 
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use trainplanner_core::favourites::{self, Favourite};
+use trainplanner_core::live::{read_feed, LiveFeed, KEY_HEADERS, SERVICE_ALERTS_URL, TRIP_UPDATES_URL};
 use trainplanner_core::map::{JourneyMap, MapLegKind, MapStopRole, TrackShapes, View};
 use trainplanner_core::planner::REASONABLE_EXTRA_MINUTES;
 use trainplanner_core::session::{OptionView, Session};
@@ -20,6 +27,13 @@ slint::include_modules!();
 const GTFS_URL: &str = "https://opendata.transport.vic.gov.au/dataset/3f4e292e-7f8a-4ffe-831f-1953be0fe448/\
 resource/8af7737c-5c9e-4022-aa98-911aa04370a7/download/gtfs.zip";
 const CACHE_FILE: &str = "feed.cache";
+const FAVOURITES_FILE: &str = "favourites.txt";
+const LAST_TRIP_FILE: &str = "last_trip.txt";
+const LIVE_KEY_FILE: &str = "live_key.txt";
+/// Live info is refreshed this often while today's options are on screen...
+const LIVE_EVERY: Duration = Duration::from_secs(120);
+/// ...for this long after planning, to save data when the app is left open.
+const LIVE_FOR: Duration = Duration::from_secs(60 * 60);
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
@@ -56,6 +70,15 @@ struct App {
     view: View,
     /// Set until the map has a size, so the journey is fitted once it does.
     fit_pending: bool,
+    /// The options on screen, the date they're for and when they were planned.
+    views: Vec<OptionView>,
+    plan_date: Option<Day>,
+    planned_at: Option<Instant>,
+    favourites: Vec<Favourite>,
+    live_key: String,
+    live: Option<LiveFeed>,
+    live_busy: bool,
+    live_at: Option<Instant>,
 }
 
 type Shared = Arc<Mutex<App>>;
@@ -78,6 +101,22 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
     ui.set_time_text(clock(now).into());
     ui.set_day_offset(0);
     ui.set_top_inset(36.0);
+    let read = |name: &str| std::fs::read_to_string(data_dir.join(name)).unwrap_or_default();
+    let favs = favourites::decode(&read(FAVOURITES_FILE));
+    let live_key = read(LIVE_KEY_FILE).trim().to_string();
+    if let Some((f, t)) = read(LAST_TRIP_FILE).trim().split_once('\t') {
+        ui.set_from_text(f.into());
+        ui.set_to_text(t.into());
+    }
+    ui.set_live_key_set(!live_key.is_empty());
+    ui.set_live_status(
+        if live_key.is_empty() {
+            "Off. Add a free Transport Victoria API key to see delays, cancellations and disruptions on today's trips."
+        } else {
+            "On. Live info shows on today's trips."
+        }
+        .into(),
+    );
     let app: Shared = Arc::new(Mutex::new(App {
         session: Session::default(),
         data_dir,
@@ -87,7 +126,16 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
         selected: 0,
         view: View::new(0.0, 0.0),
         fit_pending: false,
+        views: Vec::new(),
+        plan_date: None,
+        planned_at: None,
+        favourites: favs,
+        live_key,
+        live: None,
+        live_busy: false,
+        live_at: None,
     }));
+    show_favourites(&ui, &app);
     refresh_date_label(&ui);
     ui.set_options_note(format!("Plan lists every place to change that gets you there within {REASONABLE_EXTRA_MINUTES} minutes of the fastest trip, quickest first.").into());
 
@@ -140,6 +188,7 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
         let date = selected_date(&ui);
         let m = a.lock().unwrap().session.search(date, &text, 6);
         ui.set_from_matches(strings(m));
+        show_favourites(&ui, &a);
     });
     let weak = ui.as_weak();
     let a = app.clone();
@@ -148,25 +197,32 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
         let date = selected_date(&ui);
         let m = a.lock().unwrap().session.search(date, &text, 6);
         ui.set_to_matches(strings(m));
+        show_favourites(&ui, &a);
     });
     let weak = ui.as_weak();
+    let a = app.clone();
     ui.on_from_picked(move |name| {
         let ui = weak.unwrap();
         ui.set_from_text(name);
         ui.set_from_matches(strings(vec![]));
+        show_favourites(&ui, &a);
     });
     let weak = ui.as_weak();
+    let a = app.clone();
     ui.on_to_picked(move |name| {
         let ui = weak.unwrap();
         ui.set_to_text(name);
         ui.set_to_matches(strings(vec![]));
+        show_favourites(&ui, &a);
     });
     let weak = ui.as_weak();
+    let a = app.clone();
     ui.on_swap(move || {
         let ui = weak.unwrap();
         let (f, t) = (ui.get_from_text(), ui.get_to_text());
         ui.set_from_text(t);
         ui.set_to_text(f);
+        show_favourites(&ui, &a);
     });
     let weak = ui.as_weak();
     let a = app.clone();
@@ -227,6 +283,136 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
         let ui = weak.unwrap();
         plan(&ui, &a);
     });
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_later(move || {
+        let ui = weak.unwrap();
+        // Trains after the top option's: one minute after it leaves.
+        let Some(mut next) = a.lock().unwrap().views.first().filter(|v| v.has_journey).map(|v| v.depart_at + 60) else {
+            return;
+        };
+        if next >= 24 * 3600 {
+            next -= 24 * 3600;
+            ui.set_day_offset(ui.get_day_offset() + 1);
+            refresh_date_label(&ui);
+        }
+        a.lock().unwrap().time_text = clock(next);
+        ui.set_time_text(clock(next).into());
+        plan(&ui, &a);
+    });
+
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_toggle_favourite(move || {
+        let ui = weak.unwrap();
+        let (from, to) = (ui.get_from_text(), ui.get_to_text());
+        if from.trim().is_empty() || to.trim().is_empty() {
+            return;
+        }
+        {
+            let mut g = a.lock().unwrap();
+            let fav = Favourite::new(from.trim(), to.trim());
+            g.favourites = if favourites::contains(&g.favourites, &from, &to) {
+                favourites::remove(&g.favourites, &fav)
+            } else {
+                favourites::add(&g.favourites, fav)
+            };
+            save_favourites(&g);
+        }
+        show_favourites(&ui, &a);
+    });
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_remove_favourite(move |i| {
+        let ui = weak.unwrap();
+        {
+            let mut g = a.lock().unwrap();
+            if i < 0 || i as usize >= g.favourites.len() {
+                return;
+            }
+            g.favourites.remove(i as usize);
+            save_favourites(&g);
+        }
+        show_favourites(&ui, &a);
+    });
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_plan_favourite(move |i, reverse| {
+        let ui = weak.unwrap();
+        let Some(f) = a.lock().unwrap().favourites.get(i as usize).cloned() else { return };
+        let (from, to) = if reverse { (f.to, f.from) } else { (f.from, f.to) };
+        ui.set_from_text(from.into());
+        ui.set_to_text(to.into());
+        ui.set_tab(0);
+        plan(&ui, &a);
+        show_favourites(&ui, &a);
+    });
+
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_refresh_live(move || {
+        let ui = weak.unwrap();
+        fetch_live(&ui, &a);
+    });
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_save_key(move |key| {
+        let ui = weak.unwrap();
+        let key = key.trim().to_string();
+        if key.is_empty() {
+            return;
+        }
+        {
+            let mut g = a.lock().unwrap();
+            if let Err(e) = std::fs::write(g.data_dir.join(LIVE_KEY_FILE), &key) {
+                ui.set_live_status(format!("Couldn't save the key: {e}").into());
+                return;
+            }
+            g.live_key = key;
+            g.live = None;
+        }
+        ui.set_key_text("".into());
+        ui.set_live_key_set(true);
+        ui.set_live_status("Key saved. Checking it…".into());
+        fetch_live(&ui, &a);
+    });
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_clear_key(move || {
+        let ui = weak.unwrap();
+        {
+            let mut g = a.lock().unwrap();
+            let _ = std::fs::remove_file(g.data_dir.join(LIVE_KEY_FILE));
+            g.live_key.clear();
+            g.live = None;
+        }
+        ui.set_live_key_set(false);
+        ui.set_live_status("Off. The key was removed from this phone.".into());
+        apply_live(&ui, &a);
+    });
+
+    // Every 30 s: keep "leaves in" current, and every LIVE_EVERY refresh live info for
+    // today's options.
+    let ticker = slint::Timer::default();
+    {
+        let weak = ui.as_weak();
+        let a = app.clone();
+        ticker.start(slint::TimerMode::Repeated, Duration::from_secs(30), move || {
+            let Some(ui) = weak.upgrade() else { return };
+            refresh_rows(&ui, &a);
+            let due = {
+                let g = a.lock().unwrap();
+                !g.live_key.is_empty()
+                    && !g.live_busy
+                    && g.plan_date == Some(local_now().0)
+                    && g.planned_at.is_some_and(|t| t.elapsed() < LIVE_FOR)
+                    && g.live_at.is_none_or(|t| t.elapsed() >= LIVE_EVERY)
+            };
+            if due {
+                fetch_live(&ui, &a);
+            }
+        });
+    }
 
     let weak = ui.as_weak();
     let a = app.clone();
@@ -287,7 +473,9 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
         draw_map(&ui, &a);
     });
 
-    ui.run()
+    let result = ui.run();
+    drop(ticker);
+    result
 }
 
 fn strings(v: Vec<String>) -> ModelRc<SharedString> {
@@ -353,16 +541,32 @@ fn plan(ui: &AppWindow, app: &Shared) {
                     .collect();
                 g.selected = 0;
                 g.fit_pending = true;
+                g.views = rows;
+                g.plan_date = Some(date);
+                g.planned_at = Some(Instant::now());
+                let trip = format!("{}\t{}", ui.get_from_text().trim(), ui.get_to_text().trim());
+                let _ = std::fs::write(g.data_dir.join(LAST_TRIP_FILE), trip);
             }
             ui.set_selected(0);
-            ui.set_results(ModelRc::new(VecModel::from(rows.into_iter().map(option_row).collect::<Vec<_>>())));
+            ui.set_results(ModelRc::new(VecModel::from(Vec::<OptionRow>::new())));
+            apply_live(ui, app);
             show_selected_map(ui, app);
+            let stale = {
+                let g = app.lock().unwrap();
+                !g.live_key.is_empty() && date == local_now().0 && g.live_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(60))
+            };
+            if stale {
+                fetch_live(ui, app);
+            }
         }
         Err(e) => {
             ui.set_error(e.into());
             ui.set_results(ModelRc::new(VecModel::from(Vec::<OptionRow>::new())));
             ui.set_result_note("".into());
-            app.lock().unwrap().maps.clear();
+            let mut g = app.lock().unwrap();
+            g.maps.clear();
+            g.views.clear();
+            g.plan_date = None;
         }
     }
 }
@@ -393,7 +597,10 @@ fn legend_rows(m: &JourneyMap) -> Vec<LegendRow> {
             color: slint::Color::from_argb_encoded(l.color),
             text: match l.kind {
                 MapLegKind::Walk => "Walk (dashed)".into(),
-                MapLegKind::Bus => format!("{} (dashed)", l.line.as_deref().unwrap_or("Bus")).into(),
+                MapLegKind::Bus => {
+                    let line = l.line.as_deref().unwrap_or("bus");
+                    format!("Replacement bus: {} (orange, dashed)", line.strip_suffix(" replacement bus").unwrap_or(line)).into()
+                }
                 MapLegKind::Train => format!("{} train", l.line.as_deref().unwrap_or("")).into(),
             },
         })
@@ -522,8 +729,167 @@ fn scale_text(view: &View) -> String {
     }
 }
 
-fn option_row(v: OptionView) -> OptionRow {
+fn save_favourites(g: &App) {
+    let _ = std::fs::write(g.data_dir.join(FAVOURITES_FILE), favourites::encode(&g.favourites));
+}
+
+/// The Saved tab's list, and whether the trip in From and To is one of them.
+fn show_favourites(ui: &AppWindow, app: &Shared) {
+    let g = app.lock().unwrap();
+    let rows: Vec<FavRow> = g.favourites.iter().map(|f| FavRow { title: f.title().into() }).collect();
+    ui.set_favourites(ModelRc::new(VecModel::from(rows)));
+    ui.set_is_favourite(favourites::contains(&g.favourites, &ui.get_from_text(), &ui.get_to_text()));
+}
+
+/// Puts the live info (if any, and only for today's options) on the options, then redraws.
+fn apply_live(ui: &AppWindow, app: &Shared) {
+    {
+        let mut g = app.lock().unwrap();
+        let today = g.plan_date == Some(local_now().0);
+        let feed = if today { g.live.clone() } else { None };
+        let mut views = std::mem::take(&mut g.views);
+        g.session.apply_live(&mut views, feed.as_ref());
+        g.views = views;
+    }
+    refresh_rows(ui, app);
+}
+
+/// Rebuilds the option cards from the kept views, in place when the count is unchanged so
+/// the list doesn't jump.
+fn refresh_rows(ui: &AppWindow, app: &Shared) {
+    let (now_date, now) = local_now();
+    let rows: Vec<OptionRow> = {
+        let g = app.lock().unwrap();
+        let today = g.plan_date == Some(now_date);
+        g.views.iter().map(|v| option_row(v, if today { Some(now) } else { None })).collect()
+    };
+    let model = ui.get_results();
+    if model.row_count() == rows.len() {
+        for (i, r) in rows.into_iter().enumerate() {
+            model.set_row_data(i, r);
+        }
+    } else {
+        ui.set_results(ModelRc::new(VecModel::from(rows)));
+    }
+}
+
+/// "Leaves in 7 min" for an option leaving soon today.
+fn depart_in(depart_at: i32, now: i32) -> String {
+    let secs = depart_at - now;
+    match secs {
+        s if s < -60 && s > -3600 => format!("Left {} min ago", -s / 60),
+        s if (-60..60).contains(&s) => "Leaves now".into(),
+        s if (60..3 * 3600).contains(&s) => {
+            let m = (s + 59) / 60;
+            if m < 60 {
+                format!("Leaves in {m} min")
+            } else {
+                format!("Leaves in {} h {} min", m / 60, m % 60)
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+/// Gets both live feeds on a thread, then shows them on today's options.
+fn fetch_live(ui: &AppWindow, app: &Shared) {
+    let key = {
+        let mut g = app.lock().unwrap();
+        if g.live_key.is_empty() || g.live_busy {
+            return;
+        }
+        g.live_busy = true;
+        g.live_at = Some(Instant::now());
+        g.live_key.clone()
+    };
+    ui.set_live_busy(true);
+    ui.set_live_status("Getting live info…".into());
+    let weak = ui.as_weak();
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let result = download_live(&key);
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            let today = {
+                let mut g = app.lock().unwrap();
+                g.live_busy = false;
+                g.plan_date.is_none_or(|d| d == local_now().0)
+            };
+            ui.set_live_busy(false);
+            match result {
+                Ok(feed) => {
+                    let alerts = feed.alerts.iter().filter(|a| a.active_at(feed.fetched_at)).count();
+                    app.lock().unwrap().live = Some(feed);
+                    let mut status = format!("Live info from {}", clock(local_now().1));
+                    status += &match alerts {
+                        0 => ", no service alerts on the network.".to_string(),
+                        1 => ", 1 service alert on the network.".to_string(),
+                        n => format!(", {n} service alerts on the network."),
+                    };
+                    if !today {
+                        status += " Live info only shows on today's trips.";
+                    }
+                    ui.set_live_status(status.into());
+                    apply_live(&ui, &app);
+                }
+                Err(e) => ui.set_live_status(e.into()),
+            }
+        });
+    });
+}
+
+fn download_live(key: &str) -> Result<LiveFeed, String> {
+    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(15)).build();
+    let fetched_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or_default();
+    let mut feed = LiveFeed { fetched_at, ..Default::default() };
+    for url in [TRIP_UPDATES_URL, SERVICE_ALERTS_URL] {
+        let mut req = agent.get(url);
+        for h in KEY_HEADERS {
+            req = req.set(h, key);
+        }
+        let resp = req.call().map_err(|e| match e {
+            ureq::Error::Status(c @ (401 | 403), _) => {
+                format!("The live feed turned the API key down (HTTP {c}). Check it with Change API key.")
+            }
+            ureq::Error::Status(429, _) => "Too many live requests just now. Try Refresh in a minute.".to_string(),
+            ureq::Error::Status(c, _) => format!("The live feed had a problem (HTTP {c}). Try Refresh later."),
+            ureq::Error::Transport(t) => format!("Couldn't reach the live feed: {t}"),
+        })?;
+        let mut bytes = Vec::new();
+        resp.into_reader().take(32 << 20).read_to_end(&mut bytes).map_err(|e| format!("Live feed download failed: {e}"))?;
+        read_feed(&bytes, &mut feed).map_err(|e| format!("Couldn't read the live feed: {e}"))?;
+    }
+    Ok(feed)
+}
+
+fn level(l: trainplanner_core::live::LiveLevel) -> i32 {
+    use trainplanner_core::live::LiveLevel::*;
+    match l {
+        None => 0,
+        OnTime => 1,
+        Late => 2,
+        Problem => 3,
+    }
+}
+
+fn option_row(v: &OptionView, now: Option<i32>) -> OptionRow {
+    let v = v.clone();
     OptionRow {
+        depart_in: match now {
+            Some(now) if v.has_journey => depart_in(v.depart_at, now).into(),
+            _ => "".into(),
+        },
+        bus_note: v.bus_note.into(),
+        live_summary: v.live_summary.into(),
+        live_level: level(v.live_level),
+        alerts: ModelRc::new(VecModel::from(
+            v.alerts
+                .into_iter()
+                .map(|(h, d)| AlertRow { header: h.into(), description: d.into() })
+                .collect::<Vec<_>>(),
+        )),
         label: v.label.into(),
         arrive: v.arrive.into(),
         minutes: v.minutes.into(),
@@ -535,7 +901,14 @@ fn option_row(v: OptionView) -> OptionRow {
         legs: ModelRc::new(VecModel::from(
             v.legs
                 .into_iter()
-                .map(|l| LegRow { kind: l.kind.into(), title: l.title.into(), detail: l.detail.into(), note: l.note.into() })
+                .map(|l| LegRow {
+                    kind: l.kind.into(),
+                    title: l.title.into(),
+                    detail: l.detail.into(),
+                    note: l.note.into(),
+                    live: l.live.into(),
+                    live_level: level(l.live_level),
+                })
                 .collect::<Vec<_>>(),
         )),
     }

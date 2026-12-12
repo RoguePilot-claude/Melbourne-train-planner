@@ -1,14 +1,21 @@
 package au.trainplanner.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -45,6 +52,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -58,7 +66,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import au.trainplanner.routing.Favourite
+import au.trainplanner.routing.Favourites
 import au.trainplanner.routing.Leg
+import au.trainplanner.routing.LiveLevel
+import au.trainplanner.routing.OptionLive
+import au.trainplanner.routing.isBus
+import au.trainplanner.routing.replacementBuses
 import au.trainplanner.routing.REASONABLE_EXTRA_MINUTES
 import au.trainplanner.routing.RouteOption
 import au.trainplanner.routing.Station
@@ -68,7 +82,9 @@ import au.trainplanner.routing.vehicleName
 import java.time.LocalDate
 import java.time.Instant
 import java.time.ZoneOffset
+import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.delay
 
 @Composable
 fun PlannerScreen(vm: PlannerViewModel) {
@@ -77,16 +93,39 @@ fun PlannerScreen(vm: PlannerViewModel) {
         if (uri != null) vm.importFile(uri)
     }
 
-    // Two tabs: Trip (plan and the options) and Map (the selected option, full size).
+    // Three tabs: Trip (plan and the options), Map (the selected option, full size) and
+    // Saved (saved trips, planned with just a time).
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    // The phone's back button goes back to the Trip tab before it closes the app.
+    BackHandler(enabled = tab != 0) { tab = 0 }
+
+    // Seconds since midnight, ticking every 30 s for "Leaves in 7 min".
+    var nowSecs by remember { mutableLongStateOf(LocalTime.now().toSecondOfDay().toLong()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            nowSecs = LocalTime.now().toSecondOfDay().toLong()
+            delay(30_000)
+        }
+    }
+    val today = state.resultsDate == LocalDate.now()
 
     Scaffold { padding ->
       Column(Modifier.fillMaxSize().padding(padding)) {
         TabRow(selectedTabIndex = tab) {
             Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Trip") })
             Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Map") })
+            Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Saved") })
         }
-        if (tab == 1) {
+        if (tab == 2) {
+            SavedTrips(
+                state = state,
+                onPlan = { f, back -> vm.planFavourite(f, back); tab = 0 },
+                onRemove = vm::removeFavourite,
+                onDate = vm::setDate,
+                onTime = vm::editTime,
+                onNow = vm::now,
+            )
+        } else if (tab == 1) {
             val n = state.results.size
             val sel = state.results.getOrNull(state.selected)
             if (sel == null) {
@@ -132,10 +171,17 @@ fun PlannerScreen(vm: PlannerViewModel) {
                 state.warnings.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
 
+            item { LiveCard(state.liveStatus, state.liveKeySet, state.liveBusy, vm::refreshLive, vm::saveLiveKey, vm::clearLiveKey) }
+
             item {
                 StationPicker("From", state.stations, state.origin, vm::setOrigin)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = vm::swap) { Text("Swap") }
+                    TextButton(onClick = vm::swap) { Text("⇅ Swap") }
+                    val saved = Favourites.contains(state.favourites, state.origin?.name, state.destination?.name)
+                    TextButton(
+                        onClick = vm::toggleFavourite,
+                        enabled = state.origin != null && state.destination != null,
+                    ) { Text(if (saved) "★ Saved" else "☆ Save trip") }
                 }
                 StationPicker("To", state.stations, state.destination, vm::setDestination)
             }
@@ -148,18 +194,28 @@ fun PlannerScreen(vm: PlannerViewModel) {
                         "$REASONABLE_EXTRA_MINUTES minutes of the fastest trip, quickest first.",
                     style = MaterialTheme.typography.bodySmall,
                 )
-                Button(
-                    onClick = vm::plan,
-                    enabled = state.timetable != null && state.busy == null && state.origin != null && state.destination != null,
-                    modifier = Modifier.padding(top = 8.dp),
-                ) { Text("Plan") }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+                    Button(
+                        onClick = vm::plan,
+                        enabled = state.timetable != null && state.busy == null && state.origin != null && state.destination != null,
+                    ) { Text("Plan") }
+                    if (state.results.any { it.journey != null }) {
+                        OutlinedButton(onClick = vm::later, enabled = state.busy == null) { Text("Later trains") }
+                    }
+                }
             }
 
             val tt = state.timetable
             if (tt != null && state.results.isNotEmpty()) {
-                item { ComparisonTable(state.results, state.selected, vm::select) }
+                item { ComparisonTable(state.results, tt, state.live, state.selected, vm::select) }
                 itemsIndexed(state.results) { i, r ->
-                    OptionCard(r, tt, selected = i == state.selected, onSelect = { vm.select(i) }, onMap = { vm.select(i); tab = 1 })
+                    OptionCard(
+                        r, tt, state.live.getOrNull(i),
+                        leavesIn = if (today) r.journey?.let { departIn(it.departure - nowSecs) } else null,
+                        selected = i == state.selected,
+                        onSelect = { vm.select(i) },
+                        onMap = { vm.select(i); tab = 1 },
+                    )
                 }
             }
             item { Spacer(Modifier.padding(24.dp)) }
@@ -283,7 +339,7 @@ private fun WhenRow(
 
 /** The side-by-side view: one row per option, the numbers that decide it. Tap a row to map it. */
 @Composable
-private fun ComparisonTable(rows: List<RouteOption>, selected: Int, onSelect: (Int) -> Unit) {
+private fun ComparisonTable(rows: List<RouteOption>, tt: Timetable, live: List<OptionLive?>, selected: Int, onSelect: (Int) -> Unit) {
     Card {
         Column(Modifier.padding(12.dp).horizontalScroll(rememberScrollState())) {
             TableRow(listOf("Option", "Leave", "Arrive", "Total", "Wait", "Walk", "Changes"), bold = true)
@@ -299,7 +355,9 @@ private fun ComparisonTable(rows: List<RouteOption>, selected: Int, onSelect: (I
                     cells =
                     if (j == null) listOf(r.label, "-", "-", "no service", "", "", "")
                     else listOf(
-                        r.label + if (r.fastest) " (fastest)" else "",
+                        r.label + (if (r.fastest) " (fastest)" else "") +
+                            (if (j.replacementBuses(tt).isNotEmpty()) "\nReplacement bus" else "") +
+                            (live.getOrNull(i)?.summary?.takeIf { it.isNotEmpty() }?.let { "\n$it" } ?: ""),
                         j.departure.toClock(),
                         j.arrival.toClock(),
                         "${j.durationSeconds / 60} min",
@@ -329,8 +387,56 @@ private fun TableRow(cells: List<String>, bold: Boolean = false, modifier: Modif
     }
 }
 
+/** "Leaves in 7 min" for an option leaving soon, or null. */
+private fun departIn(secs: Long): String? = when {
+    secs < -60L && secs > -3600L -> "Left ${-secs / 60} min ago"
+    secs in -60L until 60L -> "Leaves now"
+    secs in 60L until 3L * 3600 -> {
+        val m = (secs + 59) / 60
+        if (m < 60) "Leaves in $m min" else "Leaves in ${m / 60} h ${m % 60} min"
+    }
+    else -> null
+}
+
+/** Colours for replacement buses and live info, readable in light and dark mode. */
+private object Tone {
+    val bus @Composable get() = if (isSystemInDarkTheme()) Color(0xFFFFB74D) else Color(0xFFE65100)
+    val good @Composable get() = if (isSystemInDarkTheme()) Color(0xFF81C784) else Color(0xFF2E7D32)
+    val bad @Composable get() = if (isSystemInDarkTheme()) Color(0xFFEF9A9A) else Color(0xFFC62828)
+
+    @Composable
+    fun of(level: LiveLevel): Color = when (level) {
+        LiveLevel.PROBLEM -> bad
+        LiveLevel.LATE -> bus
+        LiveLevel.ON_TIME -> good
+        LiveLevel.NONE -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+}
+
 @Composable
-private fun OptionCard(option: RouteOption, tt: Timetable, selected: Boolean, onSelect: () -> Unit, onMap: () -> Unit) {
+private fun Pill(text: String, color: Color) {
+    Text(
+        text,
+        color = color,
+        fontWeight = FontWeight.SemiBold,
+        style = MaterialTheme.typography.labelSmall,
+        modifier = Modifier
+            .background(color.copy(alpha = 0.15f), RoundedCornerShape(4.dp))
+            .border(1.dp, color, RoundedCornerShape(4.dp))
+            .padding(horizontal = 5.dp, vertical = 1.dp),
+    )
+}
+
+@Composable
+private fun OptionCard(
+    option: RouteOption,
+    tt: Timetable,
+    live: OptionLive?,
+    leavesIn: String?,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    onMap: () -> Unit,
+) {
     Card(
         onClick = onSelect,
         enabled = option.journey != null,
@@ -346,6 +452,7 @@ private fun OptionCard(option: RouteOption, tt: Timetable, selected: Boolean, on
                         Text("Fastest", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     }
                     Text(option.label, style = MaterialTheme.typography.titleSmall)
+                    leavesIn?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 }
                 TextButton(onClick = onMap, enabled = option.journey != null) { Text("Map") }
             }
@@ -354,25 +461,160 @@ private fun OptionCard(option: RouteOption, tt: Timetable, selected: Boolean, on
                 Text("No trains fit this option after the chosen time.")
                 return@Column
             }
-            for (leg in j.legs) {
+            if (live != null && live.summary.isNotEmpty()) {
+                Text(live.summary, color = Tone.of(live.level), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+            }
+            val buses = j.replacementBuses(tt)
+            if (buses.isNotEmpty()) {
+                val bus = Tone.bus
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(bus.copy(alpha = 0.10f), RoundedCornerShape(6.dp))
+                        .border(1.dp, bus, RoundedCornerShape(6.dp))
+                        .padding(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Pill("BUS", bus)
+                    Text(
+                        "Replacement bus: ${buses.joinToString(", ") { it.removeSuffix(" replacement bus") }}. " +
+                            "Buses take longer and stop outside the station.",
+                        color = bus,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+            live?.alerts?.forEach { a ->
+                val c = Tone.bus
+                Column(Modifier.fillMaxWidth().background(c.copy(alpha = 0.10f), RoundedCornerShape(6.dp)).padding(8.dp)) {
+                    Text("⚠ ${a.header}", color = c, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
+                    if (a.description.isNotEmpty()) Text(a.description, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            for ((i, leg) in j.legs.withIndex()) {
+                val legLive = live?.legs?.getOrNull(i)
                 when (leg) {
                     is Leg.Ride -> {
                         val segs = tt.rideSegments(leg)
                         val carriesOn = segs.drop(1).joinToString("") { (line, at) ->
                             "\n      becomes $line at ${tt.station(at).name}, stay on board"
                         }
-                        Text(
-                            "${leg.start.toClock()}  ${vehicleName(segs.first().first)} to ${tt.headsignFor(leg)}\n" +
-                                "      ${tt.station(leg.from).name} to ${tt.station(leg.to).name}, " +
-                                "arrive ${leg.end.toClock()} (${leg.stops} stop${if (leg.stops == 1) "" else "s"})" + carriesOn,
-                        )
+                        val isBus = tt.isBus(leg)
+                        val bus = Tone.bus
+                        Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            // A coloured bar marks a replacement bus leg.
+                            Spacer(
+                                Modifier.width(4.dp).fillMaxHeight()
+                                    .background(if (isBus) bus else Color.Transparent, RoundedCornerShape(2.dp)),
+                            )
+                            Column {
+                                if (isBus) Pill("REPLACEMENT BUS", bus)
+                                Text(
+                                    "${leg.start.toClock()}  ${vehicleName(segs.first().first)} to ${tt.headsignFor(leg)}\n" +
+                                        "      ${tt.station(leg.from).name} to ${tt.station(leg.to).name}, " +
+                                        "arrive ${leg.end.toClock()} (${leg.stops} stop${if (leg.stops == 1) "" else "s"})" + carriesOn,
+                                    color = if (isBus) bus else Color.Unspecified,
+                                )
+                                if (legLive != null && legLive.note.isNotEmpty()) {
+                                    Text(legLive.note, color = Tone.of(legLive.level), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
                     }
                     is Leg.Walk -> Text(
                         "${leg.start.toClock()}  Walk ${tt.station(leg.from).name} to ${tt.station(leg.to).name} " +
                             "(${(leg.end - leg.start) / 60} min)",
+                        modifier = Modifier.padding(start = 12.dp),
                     )
                 }
             }
         }
+    }
+}
+
+/** Live delays: needs the user's own Transport Victoria API key, kept on the phone. */
+@Composable
+private fun LiveCard(
+    status: String,
+    keySet: Boolean,
+    busy: Boolean,
+    onRefresh: () -> Unit,
+    onSave: (String) -> Unit,
+    onClear: () -> Unit,
+) {
+    var editing by rememberSaveable { mutableStateOf(false) }
+    var key by remember { mutableStateOf("") }
+    // Back closes the key box first.
+    BackHandler(enabled = editing) { editing = false }
+    Card {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Live delays", style = MaterialTheme.typography.titleSmall)
+                    Text(status, style = MaterialTheme.typography.bodySmall)
+                }
+                if (keySet && !editing) OutlinedButton(onClick = onRefresh, enabled = !busy) { Text("Refresh") }
+            }
+            if (!editing) {
+                TextButton(onClick = { editing = true }) { Text(if (keySet) "Change API key" else "Add API key") }
+            } else {
+                Text(
+                    "Paste the API key from your Transport Victoria Open Data account (My Account, Profile, API tokens). " +
+                        "It is kept on this phone only.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    value = key,
+                    onValueChange = { key = it.trim() },
+                    label = { Text("API key") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { onSave(key); key = ""; editing = false }, enabled = key.isNotBlank()) { Text("Save") }
+                    OutlinedButton(onClick = { editing = false }) { Text("Cancel") }
+                    if (keySet) OutlinedButton(onClick = { onClear(); editing = false }) { Text("Remove") }
+                }
+            }
+        }
+    }
+}
+
+/** Saved trips: pick a time, then Plan or Way back. */
+@Composable
+private fun SavedTrips(
+    state: PlannerUiState,
+    onPlan: (Favourite, Boolean) -> Unit,
+    onRemove: (Favourite) -> Unit,
+    onDate: (LocalDate) -> Unit,
+    onTime: (String) -> Unit,
+    onNow: () -> Unit,
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item { Text("Saved trips", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 12.dp)) }
+        if (state.favourites.isEmpty()) {
+            item { Text("Nothing saved yet. Pick From and To on the Trip tab and tap ☆ Save trip.") }
+        } else {
+            item { WhenRow(state.date, state.firstDay, state.lastDay, state.timeText, onDate, onTime, onNow) }
+            state.error?.let { e -> item { Text(e, color = MaterialTheme.colorScheme.error) } }
+            items(state.favourites) { f ->
+                Card {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(f.title, style = MaterialTheme.typography.titleMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val ready = state.timetable != null && state.busy == null
+                            Button(onClick = { onPlan(f, false) }, enabled = ready) { Text("Plan") }
+                            OutlinedButton(onClick = { onPlan(f, true) }, enabled = ready) { Text("Way back") }
+                            TextButton(onClick = { onRemove(f) }) { Text("Remove") }
+                        }
+                    }
+                }
+            }
+        }
+        item { Spacer(Modifier.padding(24.dp)) }
     }
 }

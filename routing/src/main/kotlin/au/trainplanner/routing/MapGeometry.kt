@@ -205,6 +205,8 @@ data class JourneyMap(val legs: List<MapLeg>, val stops: List<MapStop>) {
 }
 
 const val WALK_COLOR: Int = 0xFF5F6368.toInt()
+/** Replacement buses are always this orange, whatever line they replace, so they stand out. */
+const val BUS_COLOR: Int = 0xFFEF6C00.toInt()
 const val DEFAULT_LINE_COLOR: Int = 0xFF0072CE.toInt()
 
 /**
@@ -238,7 +240,8 @@ fun Journey.toMap(tt: Timetable, shapes: TrackShapes?): JourneyMap {
                     val l = line ?: return
                     if (points.size >= 2) {
                         val kind = if (Timetable.isReplacementBus(l)) MapLegKind.BUS else MapLegKind.TRAIN
-                        out.add(MapLeg(kind, l, tt.lineColors[l] ?: DEFAULT_LINE_COLOR, points))
+                        val color = if (kind == MapLegKind.BUS) BUS_COLOR else tt.lineColors[l] ?: DEFAULT_LINE_COLOR
+                        out.add(MapLeg(kind, l, color, points))
                     }
                 }
                 for (c in tt.rideConnections(leg)) {

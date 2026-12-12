@@ -192,6 +192,10 @@ pub struct Timetable {
     /// For each trip, indexes into [Timetable::connections] in travel order.
     pub trip_connections: Vec<Vec<u32>>,
     pub min_change: Vec<Seconds>,
+    /// Every GTFS stop id (platforms and stations) to its station, and every route id to its
+    /// line. Filled in by [build]; the live feeds name stops and routes by these ids.
+    pub stop_station: HashMap<String, u32>,
+    pub route_line: HashMap<String, u16>,
     by_name: HashMap<String, u32>,
 }
 
@@ -239,7 +243,19 @@ impl Timetable {
             .rev() // first station wins on a clash
             .collect();
         let line_colors = vec![None; lines.len()];
-        Timetable { stations, trips, lines, line_colors, connections, footpaths_from, trip_connections, min_change, by_name }
+        Timetable {
+            stations,
+            trips,
+            lines,
+            line_colors,
+            connections,
+            footpaths_from,
+            trip_connections,
+            min_change,
+            stop_station: HashMap::new(),
+            route_line: HashMap::new(),
+            by_name,
+        }
     }
 
     pub fn station(&self, i: u32) -> &Station {
@@ -366,6 +382,25 @@ pub fn display_name(raw: &str) -> String {
         }
     }
     s.trim().to_string()
+}
+
+/// True when this ride starts on a replacement bus rather than a train.
+pub fn is_bus(tt: &Timetable, ride: &Leg) -> bool {
+    tt.ride_segments(ride).first().is_some_and(|&(l, _)| is_replacement_bus(tt.line_name(l)))
+}
+
+/// The replacement buses a journey uses, by name ("Upfield replacement bus"), in order.
+pub fn replacement_buses(tt: &Timetable, j: &Journey) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for leg in j.legs.iter().filter(|l| l.is_ride()) {
+        for (l, _) in tt.ride_segments(leg) {
+            let name = tt.line_name(l);
+            if is_replacement_bus(name) && !out.iter().any(|o| o == name) {
+                out.push(name.to_string());
+            }
+        }
+    }
+    out
 }
 
 /// Rail replacement buses are named "<line> replacement bus" by [route_line_name].
@@ -584,5 +619,9 @@ pub fn build(feed: &Feed, date: Date, links: &[WalkingLink]) -> TimetableBuild {
     let changes = (0..n as u32).map(|i| *min_change.get(&i).unwrap_or(&DEFAULT_MIN_CHANGE)).collect();
     let mut timetable = Timetable::new(stations, trips, lines, connections, &footpaths, Some(changes));
     timetable.line_colors = line_colors;
+    timetable.stop_station = (0..feed.stops.len() as u32)
+        .filter_map(|i| station_index.get(&feed.station_of(i)).map(|&s| (feed.stops[i as usize].id.clone(), s)))
+        .collect();
+    timetable.route_line = feed.routes.iter().zip(&route_line).map(|(r, &l)| (r.id.clone(), l)).collect();
     TimetableBuild { timetable, warnings }
 }
