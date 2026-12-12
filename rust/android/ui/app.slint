@@ -703,11 +703,13 @@ export component AppWindow inherits Window {
                         if r.live-summary != "" || r.alerts.length > 0: Rectangle {
                             background: Tone.level(r.live-level == 0 ? 2 : r.live-level).with-alpha(0.10);
                             border-radius: 6px;
-                            min-height: 44px;
+                            // No height of its own: the layout inside sets it, so opening the
+                            // alerts makes the card grow instead of drawing over the legs.
                             VerticalLayout {
                                 padding: 8px;
                                 spacing: 6px;
                                 HorizontalLayout {
+                                    min-height: 28px;
                                     spacing: 8px;
                                     Text {
                                         text: r.live-summary != "" ? r.live-summary : r.alerts.length == 1 ? "1 service alert" : r.alerts.length + " service alerts";
@@ -719,7 +721,7 @@ export component AppWindow inherits Window {
                                         color: Tone.level(r.live-level == 0 ? 2 : r.live-level);
                                     }
                                     if r.alerts.length > 0: Text {
-                                        text: card.problems-open ? "Hide ▾" : "Details ▸";
+                                        text: card.problems-open ? "Hide" : "Details ›";
                                         vertical-alignment: center;
                                         font-size: 13px;
                                         color: Palette.accent-background;
