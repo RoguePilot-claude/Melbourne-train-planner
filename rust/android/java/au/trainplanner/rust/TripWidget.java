@@ -25,7 +25,7 @@ public class TripWidget extends AppWidgetProvider {
     private static boolean loaded;
     private static String loadError;
 
-    private static synchronized boolean loadRust() {
+    static synchronized boolean loadRust() {
         if (loaded) return true;
         try {
             System.loadLibrary("c++_shared");
@@ -37,7 +37,8 @@ public class TripWidget extends AppWidgetProvider {
         return loaded;
     }
 
-    /** Lines from the Rust side: title, footer, "1"/"0" for ⇄, then the rows, split by U+001E. */
+    /** Lines from the Rust side: title, footer, "1"/"0" for ⇄, a warning that the timetable is
+     *  out of date (or ""), then the rows, split by U+001E. */
     private static native String nativeView(String dataDir, boolean reverse);
 
     @Override
@@ -113,15 +114,18 @@ public class TripWidget extends AppWidgetProvider {
             }
         }
         if (text == null) {
-            text = "Trains (Rust)\u001e\u001e0\u001eCouldn't work out the trains: " + loadError;
+            text = "Trains (Rust)\u001e\u001e0\u001e\u001eCouldn't work out the trains: " + loadError;
         }
         String[] parts = text.split("\u001e", -1);
         views.setTextViewText(R.id.widget_title, parts.length > 0 ? parts[0] : "Trains (Rust)");
         views.setTextViewText(R.id.widget_footer, parts.length > 1 ? parts[1] : "");
         views.setViewVisibility(R.id.widget_flip, parts.length > 2 && parts[2].equals("1") ? View.VISIBLE : View.GONE);
+        String warning = parts.length > 3 ? parts[3] : "";
+        views.setTextViewText(R.id.widget_warning, warning);
+        views.setViewVisibility(R.id.widget_warning, warning.isEmpty() ? View.GONE : View.VISIBLE);
         int[] rows = {R.id.widget_row1, R.id.widget_row2, R.id.widget_row3};
         for (int i = 0; i < rows.length; i++) {
-            int p = 3 + i;
+            int p = 4 + i;
             if (p < parts.length) {
                 views.setTextViewText(rows[i], parts[p]);
                 views.setViewVisibility(rows[i], View.VISIBLE);

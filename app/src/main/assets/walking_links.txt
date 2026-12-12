@@ -1,7 +1,0 @@
-# Walks the planner can use between stations.
-# Format: Station A | Station B | seconds | note
-# Names are matched loosely ("Flinders Street" matches "Flinders Street Railway Station").
-# Times from Transport Victoria pages read on 11 Dec 2026; time them yourself and adjust.
-Melbourne Central | State Library | 240 | Underground concourse, about 4 min
-Flinders Street | Town Hall | 240 | Campbell Arcade / Degraves St subway, about 4 min
-North Melbourne | Arden | 480 | Street walk, about 8 min

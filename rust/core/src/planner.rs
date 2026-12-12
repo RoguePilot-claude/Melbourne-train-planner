@@ -71,6 +71,10 @@ pub struct RouteOption {
 /// How much later than the fastest trip a change option may arrive and still be shown.
 pub const REASONABLE_EXTRA_MINUTES: i32 = 30;
 
+/// Most places to change that one plan tries. Trams and buses can offer hundreds; the ones
+/// at train stations come first.
+pub const MAX_SUGGESTIONS: usize = 40;
+
 /// The label of a trip with no change of train.
 pub const DIRECT: &str = "Direct, no change";
 
@@ -148,13 +152,24 @@ impl<'a> Planner<'a> {
         let origin_lines = tt.lines_without_changing_from(origin);
         for &s in &from_origin {
             for line in tt.lines_at(s) {
-                // Replacement buses run instead of trains; the router still uses them.
-                if !origin_lines.contains(&line) && !crate::timetable::is_replacement_bus(tt.line_name(line)) {
+                // Replacement buses run instead of trains; the router still uses them. Trams
+                // and buses are found by the changes above.
+                let name = tt.line_name(line);
+                if !origin_lines.contains(&line)
+                    && tt.line_mode(line) == crate::gtfs::Mode::Train
+                    && !crate::timetable::is_replacement_bus(name)
+                {
                     add(Interchange::onto(s, line));
                 }
             }
         }
-        out
+        // Changes at train stations first, then the rest in the order found; keep the first
+        // MAX_SUGGESTIONS.
+        let train = |ic: &Interchange| tt.is_train_station(ic.alight) && tt.is_train_station(ic.board);
+        let (mut keep, rest): (Vec<_>, Vec<_>) = out.into_iter().partition(train);
+        keep.extend(rest);
+        keep.truncate(MAX_SUGGESTIONS);
+        keep
     }
 
     /// One row per place to change that works, quickest first, with the first row marked
@@ -215,7 +230,7 @@ impl<'a> Planner<'a> {
 
 #[cfg(test)]
 mod tests {
-    //! Ports of the Kotlin WestallToUpfieldTest and PlannerTest, on the same made-up network.
+    //! Westall to Upfield and other planner checks, on a small made-up network.
     use super::*;
     use crate::timetable::{Connection, Station, TripInfo};
 

@@ -1,12 +1,24 @@
 //! The router's view of one service day, and the builder that makes it from a [Feed].
 
 use crate::date::Date;
-use crate::gtfs::Feed;
+use crate::gtfs::{Feed, Mode};
 use crate::links::WalkingLink;
 use crate::{clock, Seconds};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub const DEFAULT_MIN_CHANGE: Seconds = 180;
+/// Time to change at the same tram or bus stop.
+pub const STOP_MIN_CHANGE: Seconds = 60;
+/// Walks are added between a tram or bus stop and any stop or station this close.
+pub const WALK_RADIUS_METRES: f64 = 400.0;
+/// At most this many walks from one stop, the nearest first, so the city centre's crowd of
+/// stops doesn't slow the router.
+const MAX_WALKS_PER_STOP: usize = 30;
+/// Walking pace for those walks: 1.2 m/s along a route 1.3 times the straight line, plus a
+/// minute to find the stop.
+fn walk_seconds_for(metres: f64) -> Seconds {
+    60 + (metres * 1.3 / 1.2).round() as Seconds
+}
 const DAY: Seconds = 86_400;
 const MAX_CHAIN: usize = 8;
 
@@ -126,7 +138,7 @@ impl Journey {
         rides.windows(2).map(|w| (w[0].to(), w[1].from())).collect()
     }
 
-    /// Plain text, the same layout as the Kotlin command-line check.
+    /// Plain text, for the command-line check.
     pub fn describe(&self, tt: &Timetable) -> String {
         let mut s = String::new();
         for leg in &self.legs {
@@ -171,9 +183,10 @@ impl Journey {
     }
 }
 
-/// "Upfield" becomes "Upfield train"; a replacement bus keeps its own name.
+/// "Upfield" becomes "Upfield train"; a replacement bus, a tram ("Tram 19") or a bus
+/// ("Bus 903") keeps its own name.
 pub fn vehicle_name(line: &str) -> String {
-    if line.to_ascii_lowercase().contains("bus") {
+    if line.to_ascii_lowercase().contains("bus") || line.starts_with("Tram ") {
         line.to_string()
     } else {
         format!("{line} train")
@@ -200,7 +213,13 @@ pub struct Timetable {
     pub route_line: HashMap<String, u16>,
     /// Platform numbers the connections refer to; index 0 is "not known".
     pub platform_names: Vec<String>,
+    /// What runs on each line, same index as [Timetable::lines].
+    pub line_modes: Vec<Mode>,
     by_name: HashMap<String, u32>,
+    /// Trips that stop at each station, sorted.
+    station_trips: Vec<Vec<u32>>,
+    /// Lines whose services leave each station, sorted.
+    station_lines: Vec<Vec<u16>>,
 }
 
 impl Timetable {
@@ -247,6 +266,22 @@ impl Timetable {
             .rev() // first station wins on a clash
             .collect();
         let line_colors = vec![None; lines.len()];
+        let line_modes = vec![Mode::Train; lines.len()];
+        let mut station_trips: Vec<Vec<u32>> = vec![Vec::new(); n];
+        let mut station_lines: Vec<Vec<u16>> = vec![Vec::new(); n];
+        for c in &connections {
+            station_trips[c.from as usize].push(c.trip);
+            station_trips[c.to as usize].push(c.trip);
+            station_lines[c.from as usize].push(c.line);
+        }
+        for v in &mut station_trips {
+            v.sort_unstable();
+            v.dedup();
+        }
+        for v in &mut station_lines {
+            v.sort_unstable();
+            v.dedup();
+        }
         Timetable {
             stations,
             trips,
@@ -259,8 +294,36 @@ impl Timetable {
             stop_station: HashMap::new(),
             route_line: HashMap::new(),
             platform_names: vec![String::new()],
+            line_modes,
             by_name,
+            station_trips,
+            station_lines,
         }
+    }
+
+    /// Copies what [build] fills in after [Timetable::new] (line colours and modes, the live
+    /// feed's ids and platform names) from the timetable this one was made from.
+    pub fn copy_extras_from(&mut self, tt: &Timetable) {
+        self.line_colors = tt.line_colors.clone();
+        self.line_modes = tt.line_modes.clone();
+        self.stop_station = tt.stop_station.clone();
+        self.route_line = tt.route_line.clone();
+        self.platform_names = tt.platform_names.clone();
+    }
+
+    /// What runs on a line.
+    pub fn line_mode(&self, line: u16) -> Mode {
+        self.line_modes.get(line as usize).copied().unwrap_or_default()
+    }
+
+    /// Whether any service stops here.
+    pub fn is_served(&self, station: u32) -> bool {
+        !self.station_trips[station as usize].is_empty()
+    }
+
+    /// Whether a train (not a tram or bus) stops here.
+    pub fn is_train_station(&self, station: u32) -> bool {
+        self.station_trips[station as usize].iter().any(|&t| self.line_mode(self.trips[t as usize].line) == Mode::Train)
     }
 
     /// The platform you board and get off a ride at, where the timetable says.
@@ -302,7 +365,7 @@ impl Timetable {
     }
 
     pub fn trips_serving(&self, station: u32) -> BTreeSet<u32> {
-        self.connections.iter().filter(|c| c.from == station || c.to == station).map(|c| c.trip).collect()
+        self.station_trips[station as usize].iter().copied().collect()
     }
 
     /// Stations served by at least one trip that also serves `station`.
@@ -320,7 +383,7 @@ impl Timetable {
 
     /// Lines whose trains leave `station`.
     pub fn lines_at(&self, station: u32) -> BTreeSet<u16> {
-        self.connections.iter().filter(|c| c.from == station).map(|c| c.line).collect()
+        self.station_lines[station as usize].iter().copied().collect()
     }
 
     /// Every line you can be on without changing after boarding at `station`, including the
@@ -430,6 +493,31 @@ pub fn is_replacement_bus(line: &str) -> bool {
     line.to_ascii_lowercase().ends_with("replacement bus")
 }
 
+/// The name shown for a route of any mode: "Tram 19" and "Bus 903" for trams and buses,
+/// and [route_line_name] for trains.
+pub fn mode_line_name(mode: Mode, short: &str, long: &str, fallback: &str) -> String {
+    let word = match mode {
+        Mode::Train => return route_line_name(short, long, fallback),
+        Mode::Tram => "Tram",
+        Mode::Bus => "Bus",
+    };
+    let short = short.trim();
+    if !short.is_empty() {
+        format!("{word} {short}")
+    } else {
+        format!("{word} {}", if long.trim().is_empty() { fallback } else { long.trim() })
+    }
+}
+
+/// Map colour for a tram or bus line whose route gives none: tram green, bus orange.
+pub fn default_mode_color(mode: Mode) -> Option<u32> {
+    match mode {
+        Mode::Train => None,
+        Mode::Tram => Some(0xFF78_BE20),
+        Mode::Bus => Some(0xFFFF_8200),
+    }
+}
+
 /// The name shown for a route; "Replacement Bus" routes become "Upfield replacement bus".
 pub fn route_line_name(short: &str, long: &str, fallback: &str) -> String {
     let short = short.trim();
@@ -448,6 +536,54 @@ pub fn route_line_name(short: &str, long: &str, fallback: &str) -> String {
 pub struct TimetableBuild {
     pub timetable: Timetable,
     pub warnings: Vec<String>,
+}
+
+/// Walks between a tram or bus stop and every served stop or station within
+/// [WALK_RADIUS_METRES], at most [MAX_WALKS_PER_STOP] from each, the nearest first. Two
+/// train stations get none: their walks come from transfers.txt and the walking links.
+/// `served` is (any service stops there, a train does) for each station.
+fn nearby_walks(stations: &[Station], served: &[(bool, bool)]) -> Vec<(u32, u32, Seconds)> {
+    const M_PER_DEG_LAT: f64 = 111_320.0;
+    let m_per_deg_lon = M_PER_DEG_LAT * (-37.8f64).to_radians().cos();
+    let r = WALK_RADIUS_METRES;
+    let xy = |s: &Station| (s.lon * m_per_deg_lon, s.lat * M_PER_DEG_LAT);
+    let cell = |(x, y): (f64, f64)| ((x / r).floor() as i64, (y / r).floor() as i64);
+    let mut grid: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
+    let usable = |i: usize| served[i].0 && stations[i].has_position();
+    for (i, s) in stations.iter().enumerate() {
+        if usable(i) {
+            grid.entry(cell(xy(s))).or_default().push(i as u32);
+        }
+    }
+    let mut out = Vec::new();
+    let mut near: Vec<(f64, u32)> = Vec::new();
+    for (i, s) in stations.iter().enumerate() {
+        if !usable(i) || served[i].1 {
+            continue; // Only from tram and bus stops; walks are made both ways later.
+        }
+        let p = xy(s);
+        let (cx, cy) = cell(p);
+        near.clear();
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for &j in grid.get(&(cx + dx, cy + dy)).map(Vec::as_slice).unwrap_or(&[]) {
+                    if j as usize == i {
+                        continue;
+                    }
+                    let q = xy(&stations[j as usize]);
+                    let d = ((p.0 - q.0).powi(2) + (p.1 - q.1).powi(2)).sqrt();
+                    if d <= r {
+                        near.push((d, j));
+                    }
+                }
+            }
+        }
+        near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        for &(d, j) in near.iter().take(MAX_WALKS_PER_STOP) {
+            out.push((i as u32, j, walk_seconds_for(d)));
+        }
+    }
+    out
 }
 
 /// Active service indexes for a day: calendar.txt plus calendar_dates.txt exceptions.
@@ -469,6 +605,12 @@ pub fn active_services(feed: &Feed, date: Date) -> HashSet<u32> {
 /// before that run past midnight are included, shifted back 24 hours; trips joined by
 /// in-seat transfers become one train; walks come from transfers.txt (type 2) and `links`.
 pub fn build(feed: &Feed, date: Date, links: &[WalkingLink]) -> TimetableBuild {
+    build_with(feed, date, links, &Mode::ALL)
+}
+
+/// [build], using only the trips of `modes`. Tram and bus stops get walks to every stop or
+/// station within [WALK_RADIUS_METRES].
+pub fn build_with(feed: &Feed, date: Date, links: &[WalkingLink], modes: &[Mode]) -> TimetableBuild {
     let mut warnings = Vec::new();
     let today = active_services(feed, date);
     let yesterday = active_services(feed, date.add_days(-1));
@@ -511,12 +653,14 @@ pub fn build(feed: &Feed, date: Date, links: &[WalkingLink]) -> TimetableBuild {
     let mut lines: Vec<String> = Vec::new();
     let mut line_ix: HashMap<String, u16> = HashMap::new();
     let mut line_colors: Vec<Option<u32>> = Vec::new();
+    let mut line_modes: Vec<Mode> = Vec::new();
     let mut route_line: Vec<u16> = Vec::with_capacity(feed.routes.len());
     for r in &feed.routes {
-        let name = route_line_name(&r.short_name, &r.long_name, &r.id);
+        let name = mode_line_name(r.mode, &r.short_name, &r.long_name, &r.id);
         let id = *line_ix.entry(name.clone()).or_insert_with(|| {
             lines.push(name);
             line_colors.push(None);
+            line_modes.push(r.mode);
             lines.len() as u16 - 1
         });
         // The first route of a line with a colour gives the line its colour.
@@ -524,6 +668,11 @@ pub fn build(feed: &Feed, date: Date, links: &[WalkingLink]) -> TimetableBuild {
             line_colors[id as usize] = r.color;
         }
         route_line.push(id);
+    }
+    for (c, &m) in line_colors.iter_mut().zip(&line_modes) {
+        if c.is_none() {
+            *c = default_mode_color(m);
+        }
     }
 
     let mut continues_as: HashMap<u32, u32> = HashMap::new();
@@ -547,7 +696,10 @@ pub fn build(feed: &Feed, date: Date, links: &[WalkingLink]) -> TimetableBuild {
     let mut trips = Vec::new();
     let mut connections = Vec::new();
     for (offset, services) in [(0, &today), (-DAY, &yesterday)] {
-        let active = |t: u32| services.contains(&feed.trips[t as usize].service);
+        let active = |t: u32| {
+            let trip = &feed.trips[t as usize];
+            services.contains(&trip.service) && modes.contains(&feed.routes[trip.route as usize].mode)
+        };
         let continued: HashSet<u32> =
             continues_as.iter().filter(|(&a, &b)| active(a) && active(b)).map(|(_, &b)| b).collect();
         for head in 0..feed.trips.len() as u32 {
@@ -651,10 +803,28 @@ pub fn build(feed: &Feed, date: Date, links: &[WalkingLink]) -> TimetableBuild {
         }
     }
 
+    // Which stations trains, trams and buses stop at.
     let n = stations.len();
-    let changes = (0..n as u32).map(|i| *min_change.get(&i).unwrap_or(&DEFAULT_MIN_CHANGE)).collect();
+    let mut served = vec![(false, false); n]; // (any service, a train)
+    for c in &connections {
+        let train = line_modes[c.line as usize] == Mode::Train;
+        for s in [c.from, c.to] {
+            let e = &mut served[s as usize];
+            e.0 = true;
+            e.1 |= train;
+        }
+    }
+    footpaths.extend(nearby_walks(&stations, &served));
+
+    let changes = (0..n as u32)
+        .map(|i| {
+            let default = if served[i as usize].0 && !served[i as usize].1 { STOP_MIN_CHANGE } else { DEFAULT_MIN_CHANGE };
+            *min_change.get(&i).unwrap_or(&default)
+        })
+        .collect();
     let mut timetable = Timetable::new(stations, trips, lines, connections, &footpaths, Some(changes));
     timetable.line_colors = line_colors;
+    timetable.line_modes = line_modes;
     timetable.platform_names = platform_names;
     timetable.stop_station = (0..feed.stops.len() as u32)
         .filter_map(|i| station_index.get(&feed.station_of(i)).map(|&s| (feed.stops[i as usize].id.clone(), s)))

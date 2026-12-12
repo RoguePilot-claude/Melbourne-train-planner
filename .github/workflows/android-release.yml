@@ -1,4 +1,4 @@
-# Builds both Android apps and publishes them as a GitHub release, ready to download on a phone.
+# Builds the Android app (all Rust) and publishes it as a GitHub release, ready to download on a phone.
 # Run it from the Actions tab ("Run workflow"), or push a tag such as v0.2.0.
 name: Android release
 
@@ -29,7 +29,6 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-          cache: gradle
 
       - name: Install the Android NDK
         run: |
@@ -64,17 +63,9 @@ jobs:
           echo "ANDROID_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
 
       - name: Test
-        run: |
-          ./gradlew --no-daemon test
-          cargo test --manifest-path rust/Cargo.toml -p trainplanner-core
+        run: cargo test --manifest-path rust/Cargo.toml -p trainplanner-core
 
-      - name: Build the Kotlin app
-        env:
-          APP_VERSION_CODE: ${{ github.run_number }}
-          APP_VERSION_NAME: 0.1.${{ github.run_number }}
-        run: ./gradlew --no-daemon :app:assembleRelease
-
-      - name: Build the Rust app (arm64)
+      - name: Build the app (arm64)
         run: |
           export CARGO_APK_RELEASE_KEYSTORE="$ANDROID_KEYSTORE"
           export CARGO_APK_RELEASE_KEYSTORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
@@ -85,7 +76,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir out
-          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk out/TrainPlanner-Kotlin.apk
           cp rust/target/release/apk/MelbourneTrainPlannerRust.apk out/TrainPlanner-Rust-arm64.apk
           if [ "${GITHUB_REF_TYPE}" = tag ]; then
             TAG="$GITHUB_REF_NAME"; TITLE="$GITHUB_REF_NAME"; PRE=""
@@ -96,10 +86,11 @@ jobs:
           cat > notes.md <<EOF
           Built from \`${GITHUB_SHA::7}\` on \`${GITHUB_REF_NAME}\`.
 
-          On your phone, download and open an APK (allow installs from your browser when asked):
-          - **TrainPlanner-Kotlin.apk**: the main app ("Train Planner").
-          - **TrainPlanner-Rust-arm64.apk**: the all-Rust version ("Trains (Rust)"), for 64-bit ARM phones.
+          On your phone, download and open **TrainPlanner-Rust-arm64.apk** (allow installs from your
+          browser when asked). It installs as "Trains (Rust)" on 64-bit ARM phones and updates an earlier
+          build in place.
 
-          Both install side by side. Then tap **Download timetable** (Wi-Fi, about 300 MB streamed).
+          The app fetches the timetable by itself on Wi-Fi (about 300 MB, streamed), and again about
+          weekly. To fetch it now, open Settings and tap **Update now**.
           EOF
           gh release create "$TAG" out/*.apk --target "$GITHUB_SHA" --title "$TITLE" --notes-file notes.md $PRE

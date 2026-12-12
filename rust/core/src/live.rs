@@ -174,10 +174,7 @@ pub fn with_live(tt: &Timetable, feed: &LiveFeed) -> Option<Timetable> {
         &footpaths,
         Some(tt.min_change.clone()),
     );
-    live.line_colors = tt.line_colors.clone();
-    live.stop_station = tt.stop_station.clone();
-    live.route_line = tt.route_line.clone();
-    live.platform_names = tt.platform_names.clone();
+    live.copy_extras_from(tt);
     Some(live)
 }
 

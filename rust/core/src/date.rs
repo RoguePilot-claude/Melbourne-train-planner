@@ -63,6 +63,13 @@ impl Date {
         (date.ymd() == (y, m, d)).then_some(date)
     }
 
+    /// "3 Jan".
+    pub fn short_text(self) -> String {
+        const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        let (_, m, d) = self.ymd();
+        format!("{d} {}", MONTHS[m as usize - 1])
+    }
+
     pub fn weekday_name(self) -> &'static str {
         ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][self.weekday() as usize]
     }

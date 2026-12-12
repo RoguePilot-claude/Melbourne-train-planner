@@ -1,8 +1,9 @@
 //! The journey map: which track to draw for each part of a journey, in which colour, and
-//! where the stations go. A port of the Kotlin `MapGeometry.kt`, with the same tests, plus
-//! [View], which turns positions into screen points for the Slint app (which has no map
-//! widget, so it draws the track itself as paths over the whole network in grey).
+//! where the stations go, and [View], which turns positions into screen points for the
+//! Slint app (which has no map widget, so it draws the track itself as paths over the whole
+//! network in grey). Trams and buses are drawn stop to stop.
 
+use crate::gtfs::Mode;
 use crate::timetable::{is_replacement_bus, Connection, Leg, Timetable};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -268,8 +269,12 @@ fn in_box(b: &[f64; 4], x: f64, y: f64) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MapLegKind {
     Train,
+    /// A rail replacement bus.
     Bus,
     Walk,
+    Tram,
+    /// An ordinary bus route.
+    RouteBus,
 }
 
 /// One line to draw: a train or bus on one line, or a walk. `color` is 0xAARRGGBB.
@@ -323,7 +328,7 @@ impl JourneyMap {
 }
 
 impl JourneyMap {
-    /// GeoJSON: one LineString per leg, one Point per station marker (same as the Kotlin tool).
+    /// GeoJSON: one LineString per leg, one Point per station marker.
     pub fn to_geojson(&self) -> String {
         let q = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
         let coord = |p: &LatLon| format!("[{:.6},{:.6}]", p.lon, p.lat);
@@ -335,6 +340,8 @@ impl JourneyMap {
                     MapLegKind::Train => "train",
                     MapLegKind::Bus => "bus",
                     MapLegKind::Walk => "walk",
+                    MapLegKind::Tram => "tram",
+                    MapLegKind::RouteBus => "route bus",
                 };
                 format!(
                     "{{\"type\":\"Feature\",\"properties\":{{\"kind\":{},\"line\":{},\"color\":{}}},\"geometry\":{{\"type\":\"LineString\",\"coordinates\":[{}]}}}}",
@@ -378,7 +385,7 @@ pub fn ride_connections<'a>(tt: &'a Timetable, ride: &Leg) -> Vec<&'a Connection
 /// straight lines. Stations without coordinates are left out.
 pub fn journey_map(journey: &crate::Journey, tt: &Timetable, shapes: Option<&TrackShapes>) -> JourneyMap {
     let mut out: Vec<MapLeg> = Vec::new();
-    // Insertion order kept, like the Kotlin LinkedHashMap.
+    // Insertion order kept.
     let mut roles: Vec<(u32, MapStopRole)> = Vec::new();
     let mut mark = |station: u32, role: MapStopRole| match roles.iter_mut().find(|r| r.0 == station) {
         Some(r) => {
@@ -412,7 +419,12 @@ pub fn journey_map(journey: &crate::Journey, tt: &Timetable, shapes: Option<&Tra
                     let Some(l) = line else { return };
                     if points.len() >= 2 {
                         let name = tt.line_name(l).to_string();
-                        let kind = if is_replacement_bus(&name) { MapLegKind::Bus } else { MapLegKind::Train };
+                        let kind = match tt.line_mode(l) {
+                            Mode::Tram => MapLegKind::Tram,
+                            Mode::Bus => MapLegKind::RouteBus,
+                            Mode::Train if is_replacement_bus(&name) => MapLegKind::Bus,
+                            Mode::Train => MapLegKind::Train,
+                        };
                         let color = if kind == MapLegKind::Bus { BUS_COLOR } else { color_of(l) };
                         out.push(MapLeg { kind, line: Some(name), color, points: points.to_vec() });
                     }
@@ -427,7 +439,9 @@ pub fn journey_map(journey: &crate::Journey, tt: &Timetable, shapes: Option<&Tra
                         points.clear();
                         points.extend(last);
                     }
-                    let track = shapes.and_then(|s| s.between(a, b)).unwrap_or_else(|| vec![a, b]);
+                    // Only trains follow the railway's track; trams and buses go stop to stop.
+                    let on_rail = tt.line_mode(c.line) == Mode::Train;
+                    let track = shapes.filter(|_| on_rail).and_then(|s| s.between(a, b)).unwrap_or_else(|| vec![a, b]);
                     if points.is_empty() {
                         points.extend(track);
                     } else {

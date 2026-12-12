@@ -1,10 +1,11 @@
-// Melbourne train planner, Rust + Slint. One scrolling page, like the Kotlin app:
-// timetable status, From/To with type-ahead, leave date and time, comparison.
+// Melbourne train planner, Rust + Slint. Four tabs: Trip (From/To with type-ahead and the
+// last few stations, leave date and time, comparison), Map, Saved and Settings (timetable,
+// live key, planning choices, widget).
 
 import { Button, ComboBox, LineEdit, ScrollView, ProgressIndicator, Palette, DatePickerPopup } from "std-widgets.slint";
 
 export struct LegRow {
-    kind: string, // "ride", "bus" (a replacement bus) or "walk"
+    kind: string, // "ride" (train), "bus" (a replacement bus), "tram", "busroute" or "walk"
     title: string,
     detail: string,
     note: string,
@@ -44,7 +45,9 @@ global Tone {
     out property <color> bus: dark ? #ffb74d : #e65100;
     out property <color> bus-fill: dark ? #ffb74d.with-alpha(0.16) : #e65100.with-alpha(0.10);
     out property <color> good: dark ? #81c784 : #2e7d32;
+    out property <color> tram: dark ? #aed581 : #558b2f;
     out property <color> late: dark ? #ffb74d : #e65100;
+    out property <color> warn: dark ? #ffb74d : #b45309;
     out property <color> bad: dark ? #ef9a9a : #c62828;
     public pure function level(l: int) -> color {
         if l == 3 { return bad; }
@@ -307,13 +310,16 @@ component StationField inherits VerticalLayout {
     in property <[string]> matches;
     callback edited(string);
     callback picked(string);
+    // Tapped into: the app offers the last few stations before anything is typed.
+    callback focused();
     out property <bool> editing: field.has-focus;
     spacing: 4px;
     Text { text: label; font-size: 13px; color: Palette.foreground.with-alpha(0.7); }
     field := LineEdit {
         text <=> root.text;
-        placeholder-text: "Type a station";
+        placeholder-text: "Type a station or stop";
         edited(t) => { root.edited(t); }
+        changed has-focus => { if self.has-focus { root.focused(); } }
     }
     for m in matches: Rectangle {
         height: 44px;
@@ -340,7 +346,11 @@ export component AppWindow inherits Window {
 
     // Room for the phone's status bar: the safe area Android reports, or 36px if none.
     property <length> top-inset: root.safe-area-insets.top > 0px ? root.safe-area-insets.top : 36px;
-    in property <string> feed-summary: "No timetable loaded yet";
+    in property <string> feed-summary: "No timetable yet";
+    // Shown on the Trip tab only when the timetable is missing or out of date.
+    in property <string> timetable-warning;
+    // The same warning worded for the Settings tab.
+    in property <string> timetable-note;
     in property <string> busy;
     in property <float> progress: -1;
     in property <string> error;
@@ -398,6 +408,9 @@ export component AppWindow inherits Window {
     in-out property <int> change-index;
     in-out property <int> walk-index;
     in-out property <int> live-auto-index;
+    in property <[string]> modes-choices;
+    in-out property <int> modes-index;
+    in-out property <int> auto-update-index;
     // The saved trips, for which one the home-screen widget shows.
     in property <[string]> widget-trip-choices;
     in-out property <int> widget-trip-index;
@@ -405,6 +418,8 @@ export component AppWindow inherits Window {
     callback download();
     callback import-local();
     callback from-edited(string);
+    callback from-focused();
+    callback to-focused();
     callback to-edited(string);
     callback from-picked(string);
     callback to-picked(string);
@@ -507,11 +522,22 @@ export component AppWindow inherits Window {
                 alignment: start;
 
                 Text { text: "Melbourne train planner"; font-size: 24px; font-weight: 600; color: Palette.foreground; }
-                Text { text: root.feed-summary; font-size: 13px; wrap: word-wrap; color: Palette.foreground.with-alpha(0.75); }
-                HorizontalLayout {
-                    spacing: 8px;
-                    Button { text: "Download timetable"; enabled: root.busy == ""; clicked => { root.download(); } }
-                    Button { text: "Import zip"; enabled: root.busy == ""; clicked => { root.import-local(); } }
+                // The timetable itself is on the Settings tab; here only a warning when it's
+                // missing or out of date.
+                if root.timetable-warning != "": Rectangle {
+                    border-radius: 8px;
+                    background: Tone.warn.with-alpha(0.15);
+                    border-width: 1px;
+                    border-color: Tone.warn;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        Text { text: root.timetable-warning; wrap: word-wrap; font-size: 13px; color: Palette.foreground; }
+                        HorizontalLayout {
+                            alignment: start;
+                            Button { text: "Open Settings"; clicked => { root.tab = 3; } }
+                        }
+                    }
                 }
                 if root.busy != "": VerticalLayout {
                     spacing: 4px;
@@ -546,6 +572,7 @@ export component AppWindow inherits Window {
                     text <=> root.from-text;
                     matches: root.from-matches;
                     edited(t) => { root.from-edited(t); }
+                    focused => { root.from-focused(); }
                     changed editing => { root.typing-from = self.editing; }
                     picked(s) => { root.from-picked(s); }
                 }
@@ -564,6 +591,7 @@ export component AppWindow inherits Window {
                     text <=> root.to-text;
                     matches: root.to-matches;
                     edited(t) => { root.to-edited(t); }
+                    focused => { root.to-focused(); }
                     changed editing => { root.typing-to = self.editing; }
                     picked(s) => { root.to-picked(s); }
                 }
@@ -753,6 +781,8 @@ export component AppWindow inherits Window {
                                 spacing: 1px;
                                 horizontal-stretch: 1;
                                 if l.kind == "bus": HorizontalLayout { alignment: start; Pill { text: "REPLACEMENT BUS"; tone: Tone.bus; } }
+                                if l.kind == "tram": HorizontalLayout { alignment: start; Pill { text: "TRAM"; tone: Tone.tram; } }
+                                if l.kind == "busroute": HorizontalLayout { alignment: start; Pill { text: "BUS"; tone: Tone.bus; } }
                                 Text {
                                     text: l.title;
                                     wrap: word-wrap;
@@ -842,6 +872,47 @@ export component AppWindow inherits Window {
                 alignment: start;
 
                 Text { text: "Settings"; font-size: 24px; font-weight: 600; color: Palette.foreground; }
+
+                // The timetable: what's saved, getting a new one, and updating by itself.
+                Card {
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        Text { text: "Timetable"; font-weight: 600; color: Palette.foreground; }
+                        Text { text: root.feed-summary; font-size: 12px; wrap: word-wrap; color: Palette.foreground.with-alpha(0.75); }
+                        if root.timetable-note != "": Text { text: root.timetable-note; font-size: 12px; wrap: word-wrap; color: Tone.warn; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            Button { text: "Update now"; primary: true; enabled: root.busy == ""; clicked => { root.download(); } }
+                            Button { text: "Import zip"; enabled: root.busy == ""; clicked => { root.import-local(); } }
+                        }
+                        if root.busy != "": VerticalLayout {
+                            spacing: 4px;
+                            Text { text: root.busy; font-size: 12px; wrap: word-wrap; color: Palette.foreground; }
+                            ProgressIndicator { progress: root.progress; indeterminate: root.progress < 0; height: 6px; }
+                        }
+                        if root.error != "": Text { text: root.error; font-size: 12px; color: Tone.bad; wrap: word-wrap; }
+                        Text {
+                            text: "The download is about 300 MB, so use Wi-Fi. Updating by itself waits for Wi-Fi and a charged battery.";
+                            font-size: 12px;
+                            wrap: word-wrap;
+                            color: Palette.foreground.with-alpha(0.7);
+                        }
+                    }
+                }
+                SettingChoice {
+                    title: "Update the timetable";
+                    choices: ["Weekly, by itself on Wi-Fi", "Only when I tap Update now"];
+                    index <=> root.auto-update-index;
+                    chosen(i) => { root.setting-choose(6, i); }
+                }
+                SettingChoice {
+                    title: "Plan with";
+                    choices: root.modes-choices;
+                    index <=> root.modes-index;
+                    chosen(i) => { root.setting-choose(5, i); }
+                }
 
                 // Live delays: needs the user's own Transport Victoria API key.
                 Card {

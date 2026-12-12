@@ -1,17 +1,19 @@
 //! Melbourne train planner core, in Rust.
 //!
-//! A port of the Kotlin `routing` and `gtfs` modules: read the Transport Victoria GTFS zip,
-//! build one day's timetable (platforms grouped into stations, Metro Tunnel trains that
-//! carry on as another line kept as one train), route with the Connection Scan Algorithm,
-//! and compare where to change trains.
+//! Read the Transport Victoria GTFS zip (metro trains, trams and buses), build one day's
+//! timetable (platforms grouped into stations, Metro Tunnel trains that carry on as another
+//! line kept as one train, walks between nearby stops), route with the Connection Scan
+//! Algorithm, and compare where to change.
 
 pub mod date;
+pub mod freshness;
 pub mod gtfs;
 pub mod favourites;
 pub mod links;
 pub mod live;
 pub mod map;
 pub mod planner;
+pub mod recent;
 pub mod router;
 pub mod session;
 pub mod settings;

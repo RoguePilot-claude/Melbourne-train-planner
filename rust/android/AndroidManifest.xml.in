@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The Rust app's manifest. build-apk.sh fills in the version from the APK cargo-apk built,
      so the app still updates in place. The activity matches what cargo-apk writes; the
-     receiver is the home-screen widget (java/au/trainplanner/rust/TripWidget.java). -->
+     receiver is the home-screen widget (java/au/trainplanner/rust/TripWidget.java) and the
+     service updates the timetable about weekly (TimetableJob.java). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="au.trainplanner.rust"
     android:versionCode="@VERSION_CODE@"
@@ -9,6 +10,9 @@
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- The timetable job waits for Wi-Fi, and stays scheduled after a restart. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
         android:hasCode="true"
@@ -35,5 +39,10 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/trip_widget_info" />
         </receiver>
+
+        <service
+            android:name=".TimetableJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
     </application>
 </manifest>

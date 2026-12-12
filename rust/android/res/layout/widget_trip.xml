@@ -47,6 +47,17 @@
     </LinearLayout>
 
     <TextView
+        android:id="@+id/widget_warning"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:maxLines="2"
+        android:ellipsize="end"
+        android:textColor="#FFFFB74D"
+        android:textSize="12sp"
+        android:visibility="gone" />
+
+    <TextView
         android:id="@+id/widget_row1"
         style="@style/WidgetRow"
         android:text="Loading…" />

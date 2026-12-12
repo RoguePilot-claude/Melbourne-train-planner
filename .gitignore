@@ -1,10 +1,4 @@
-.gradle/
-build/
-local.properties
 .idea/
-*.iml
-captures/
-.kotlin/
 *.zip
 
 # Rust

@@ -2,6 +2,7 @@
 //! (java/au/trainplanner/rust/TripWidget.java) that build-apk.sh adds to the APK; it calls
 //! [Java_au_trainplanner_rust_TripWidget_nativeView] for the lines to show, and the app calls
 //! [refresh] so the widget redraws when saved trips, settings or the timetable change.
+//! [call_static] is also how the app reaches the timetable job (see update.rs).
 
 use super::{download_live, local_now, CACHE_FILE, FAVOURITES_FILE, LIVE_KEY_FILE, SETTINGS_FILE, WIDGET_TRIP_FILE};
 use jni::objects::{JClass, JObject, JString, JValue};
@@ -12,7 +13,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
-use trainplanner_core::favourites;
+use trainplanner_core::{favourites, freshness};
 use trainplanner_core::session::Session;
 use trainplanner_core::settings::Settings;
 use trainplanner_core::widget::{widget_view, LiveState};
@@ -62,7 +63,10 @@ pub fn widget_text(dir: &Path, reverse: bool) -> String {
         Some(Err(())) => LiveState::Failed,
         Some(Ok(f)) => LiveState::Loaded(f),
     };
-    widget_view(session, &favs, choice, reverse, date, now, state).encode()
+    let mut view = widget_view(session, &favs, choice, reverse, date, now, state);
+    let info = super::update::read_info(dir);
+    view.warning = freshness::warning(info.as_ref(), date, super::update::now_unix(), "in the app's Settings").unwrap_or_default();
+    view.encode()
 }
 
 /// Called by TripWidget.nativeView(String dataDir, boolean reverse).
@@ -78,7 +82,7 @@ pub extern "system" fn Java_au_trainplanner_rust_TripWidget_nativeView<'l>(
         Err(_) => return std::ptr::null_mut(),
     };
     let text = std::panic::catch_unwind(|| widget_text(Path::new(&dir), reverse != 0))
-        .unwrap_or_else(|_| "Trains (Rust)\u{1e}\u{1e}0\u{1e}Something went wrong working out the trains.".into());
+        .unwrap_or_else(|_| "Trains (Rust)\u{1e}\u{1e}0\u{1e}\u{1e}Something went wrong working out the trains.".into());
     env.new_string(text).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
@@ -95,16 +99,18 @@ pub fn set_java(vm: *mut c_void, activity: *mut c_void) {
 /// Asks any widgets on the home screen to redraw. Does nothing off Android or when there are
 /// none; a failure is only logged, since the widget also refreshes by itself.
 pub fn refresh() {
-    let (vm, activity) = (VM.load(Ordering::Relaxed), ACTIVITY.load(Ordering::Relaxed));
-    if vm.is_null() || activity.is_null() {
-        return;
-    }
-    if let Err(e) = call_refresh(vm, activity) {
+    if let Err(e) = call_static("au.trainplanner.rust.TripWidget", "refreshAll", None) {
         log::warn!("widget refresh: {e}");
     }
 }
 
-fn call_refresh(vm: *mut c_void, activity: *mut c_void) -> Result<(), String> {
+/// Calls `class.method(Context)`, or `class.method(Context, boolean)` when `flag` is given,
+/// on one of the app's own Java classes. Does nothing off Android.
+pub fn call_static(class: &str, method: &str, flag: Option<bool>) -> Result<(), String> {
+    let (vm, activity) = (VM.load(Ordering::Relaxed), ACTIVITY.load(Ordering::Relaxed));
+    if vm.is_null() || activity.is_null() {
+        return Ok(());
+    }
     // SAFETY: both pointers come from the running NativeActivity and live as long as it.
     let vm = unsafe { jni::JavaVM::from_raw(vm as *mut jni::sys::JavaVM) }.map_err(|e| e.to_string())?;
     let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
@@ -112,10 +118,18 @@ fn call_refresh(vm: *mut c_void, activity: *mut c_void) -> Result<(), String> {
     // The app's own classes are found through its class loader, not from a native thread.
     let result = (|| -> jni::errors::Result<()> {
         let loader = env.call_method(&activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
-        let name = env.new_string("au.trainplanner.rust.TripWidget")?;
+        let name = env.new_string(class)?;
         let class = env.call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])?.l()?;
         let class = JClass::from(class);
-        env.call_static_method(&class, "refreshAll", "(Landroid/content/Context;)V", &[JValue::Object(&activity)])?;
+        match flag {
+            None => env.call_static_method(&class, method, "(Landroid/content/Context;)V", &[JValue::Object(&activity)])?,
+            Some(b) => env.call_static_method(
+                &class,
+                method,
+                "(Landroid/content/Context;Z)V",
+                &[JValue::Object(&activity), JValue::Bool(b as u8)],
+            )?,
+        };
         Ok(())
     })();
     if result.is_err() {

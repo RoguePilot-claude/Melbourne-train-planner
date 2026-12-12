@@ -1,17 +1,18 @@
 //! Melbourne train planner for Android, all in Rust: the routing core plus a Slint UI.
 //!
-//! Timetable flow: "Download timetable" fetches the official Transport Victoria zip
-//! (about 263 MB) into the app's private storage, keeps only the metro train part
-//! (2/google_transit.zip), parses it and saves a ~12 MB cache that loads in well under a
-//! second on later starts. "Import zip" takes the newest .zip in the app's external files
-//! folder (Android/data/au.trainplanner.rust/files), for copying a zip over from a PC.
+//! Timetable flow (update.rs): the official Transport Victoria zip (about 300 MB) is
+//! streamed and only its metro train, tram and bus parts are kept, read and saved as a
+//! cache that loads in a second or two on later starts. A background job fetches a new one
+//! about weekly on Wi-Fi; Settings has "Update now" and "Import zip", which takes the newest
+//! .zip in the app's external files folder (Android/data/au.trainplanner.rust/files). The
+//! Trip tab only shows a warning when the timetable is missing or out of date.
 //!
 //! Live delays come from Transport Victoria's GTFS Realtime feeds, which need the user's
 //! own free API key. They type it into the app; it's kept in the app's private storage
 //! only, never in the code or the APK.
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -19,12 +20,15 @@ use std::time::{Duration, Instant};
 use trainplanner_core::favourites::{self, Favourite};
 use trainplanner_core::live::{read_feed, LiveFeed, KEY_HEADERS, SERVICE_ALERTS_URL, TRIP_UPDATES_URL, VEHICLE_POSITIONS_URL};
 use trainplanner_core::map::{JourneyMap, MapLegKind, MapStopRole, TrackShapes, View};
-use trainplanner_core::settings::{Settings, CUTOFF_CHOICES, EXTRA_CHANGE_CHOICES, WALK_CHOICES};
+use trainplanner_core::freshness::{self, TimetableInfo};
+use trainplanner_core::recent;
+use trainplanner_core::settings::{Modes, Settings, CUTOFF_CHOICES, EXTRA_CHANGE_CHOICES, WALK_CHOICES};
 use trainplanner_core::session::{OptionView, Session};
 use trainplanner_core::{clock, entered_time, time_entry, Date as Day, Feed};
 
 slint::include_modules!();
 
+mod update;
 mod widget;
 
 const GTFS_URL: &str = "https://opendata.transport.vic.gov.au/dataset/3f4e292e-7f8a-4ffe-831f-1953be0fe448/\
@@ -34,6 +38,8 @@ const FAVOURITES_FILE: &str = "favourites.txt";
 const LAST_TRIP_FILE: &str = "last_trip.txt";
 const LIVE_KEY_FILE: &str = "live_key.txt";
 const SETTINGS_FILE: &str = "settings.txt";
+/// The last few stations planned from or to, offered when a station box is tapped.
+const RECENT_FILE: &str = "recent_stations.txt";
 /// Which saved trip the home-screen widget shows (its place in the list).
 const WIDGET_TRIP_FILE: &str = "widget_trip.txt";
 /// Live info is refreshed this often while today's options are on screen...
@@ -96,6 +102,13 @@ struct App {
     live_got: Option<Instant>,
     /// The last trip planned (from, to, leave time, date), to plan again on new live info.
     last_request: Option<(String, String, i32, Day)>,
+    recent: Vec<String>,
+    /// The note on the timetable in use, and the saved file's time when it was loaded, to
+    /// notice when the background job saves a new one.
+    timetable: Option<TimetableInfo>,
+    cache_stamp: Option<std::time::SystemTime>,
+    /// Set while a timetable is being loaded, downloaded or imported.
+    loading: bool,
 }
 
 type Shared = Arc<Mutex<App>>;
@@ -121,6 +134,7 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
     let favs = favourites::decode(&read(FAVOURITES_FILE));
     let live_key = read(LIVE_KEY_FILE).trim().to_string();
     let settings = Settings::decode(&read(SETTINGS_FILE));
+    let recent_stations = recent::decode(&read(RECENT_FILE));
     if let Some((f, t)) = read(LAST_TRIP_FILE).trim().split_once('\t') {
         ui.set_from_text(f.into());
         ui.set_to_text(t.into());
@@ -157,19 +171,28 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
         live_at: None,
         live_got: None,
         last_request: None,
+        recent: recent_stations,
+        timetable: None,
+        cache_stamp: None,
+        loading: false,
     }));
     show_favourites(&ui, &app);
     refresh_date_label(&ui);
     show_settings(&ui, &settings);
 
-    // Load the saved timetable in the background.
+    // Keep the weekly check for a new timetable in step with the setting, then load the
+    // saved timetable in the background (which asks for an update if it's due).
+    update::schedule(settings.auto_update);
     {
         let cache = app.lock().unwrap().data_dir.join(CACHE_FILE);
         if cache.exists() {
             ui.set_busy("Loading saved timetable…".into());
             spawn_load(&ui, &app, move |_| Feed::load_cache(&cache).map_err(|e| e.to_string()), false);
+        } else if settings.auto_update {
+            update::run_soon();
         }
     }
+    show_timetable(&ui, &app);
 
     let weak = ui.as_weak();
     let a = app.clone();
@@ -177,9 +200,9 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
         let ui = weak.unwrap();
         let dir = a.lock().unwrap().data_dir.clone();
         ui.set_error("".into());
-        ui.set_busy("Downloading timetable (about 263 MB, use Wi-Fi)…".into());
+        ui.set_busy("Downloading timetable (about 300 MB, use Wi-Fi)…".into());
         ui.set_progress(0.0);
-        spawn_load(&ui, &a, move |progress| download_and_import(&dir, progress), true);
+        spawn_load(&ui, &a, move |progress| update::download_and_save(&dir, progress), true);
     });
 
     let weak = ui.as_weak();
@@ -194,14 +217,14 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
         let Some(zip) = ext.as_deref().and_then(newest_zip) else {
             let folder = ext.map(|p| p.display().to_string()).unwrap_or_else(|| "the app's files folder".into());
             ui.set_error(
-                format!("No .zip found. Copy gtfs.zip (or the smaller 2/google_transit.zip from inside it) into {folder}, then tap Import zip.")
+                format!("No .zip found. Copy gtfs.zip into {folder}, then tap Import zip.")
                     .into(),
             );
             return;
         };
         ui.set_busy(format!("Importing {}…", zip.file_name().unwrap_or_default().to_string_lossy()).into());
         ui.set_progress(-1.0);
-        spawn_load(&ui, &a, move |_| import_zip(&zip, &dir), true);
+        spawn_load(&ui, &a, move |progress| update::import_and_save(&zip, &dir, progress), true);
     });
 
     let weak = ui.as_weak();
@@ -209,7 +232,7 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
     ui.on_from_edited(move |text| {
         let ui = weak.unwrap();
         let date = selected_date(&ui);
-        let m = a.lock().unwrap().session.search(date, &text, 6);
+        let m = matches(&a, date, &text);
         ui.set_from_matches(strings(m));
         show_favourites(&ui, &a);
     });
@@ -218,9 +241,26 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
     ui.on_to_edited(move |text| {
         let ui = weak.unwrap();
         let date = selected_date(&ui);
-        let m = a.lock().unwrap().session.search(date, &text, 6);
+        let m = matches(&a, date, &text);
         ui.set_to_matches(strings(m));
         show_favourites(&ui, &a);
+    });
+    // Tapping into a station box offers the last few stations planned.
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_from_focused(move || {
+        let ui = weak.unwrap();
+        let list = recent::suggestions(&a.lock().unwrap().recent, &ui.get_from_text());
+        ui.set_from_matches(strings(list));
+        ui.set_to_matches(strings(vec![]));
+    });
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_to_focused(move || {
+        let ui = weak.unwrap();
+        let list = recent::suggestions(&a.lock().unwrap().recent, &ui.get_to_text());
+        ui.set_to_matches(strings(list));
+        ui.set_from_matches(strings(vec![]));
     });
     let weak = ui.as_weak();
     let a = app.clone();
@@ -304,6 +344,8 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
     let a = app.clone();
     ui.on_plan(move || {
         let ui = weak.unwrap();
+        ui.set_from_matches(strings(vec![]));
+        ui.set_to_matches(strings(vec![]));
         plan(&ui, &a);
     });
     let weak = ui.as_weak();
@@ -426,19 +468,27 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
             widget::refresh();
             return;
         }
-        let s = {
+        let (s, due) = {
             let mut g = a.lock().unwrap();
             let mut s = g.session.settings();
             match which {
                 0 => s.cutoff_minutes = pick(&CUTOFF_CHOICES, index, s.cutoff_minutes),
                 1 => s.extra_change_minutes = pick(&EXTRA_CHANGE_CHOICES, index, s.extra_change_minutes),
                 2 => s.walk_percent = pick(&WALK_CHOICES, index, s.walk_percent),
-                _ => s.live_auto = index == 0,
+                3 => s.live_auto = index == 0,
+                5 => s.modes = Modes::CHOICES.get(index.max(0) as usize).copied().unwrap_or_default(),
+                _ => s.auto_update = index == 0,
             }
             g.session.set_settings(s);
             let _ = std::fs::write(g.data_dir.join(SETTINGS_FILE), s.encode());
-            s
+            (s, freshness::needs_update(g.timetable.as_ref(), update::now_unix()))
         };
+        if which == 6 {
+            update::schedule(s.auto_update);
+            if s.auto_update && due {
+                update::run_soon();
+            }
+        }
         show_settings(&ui, &s);
         widget::refresh();
     });
@@ -452,6 +502,8 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
         ticker.start(slint::TimerMode::Repeated, Duration::from_secs(30), move || {
             let Some(ui) = weak.upgrade() else { return };
             refresh_rows(&ui, &a);
+            reload_if_saved(&ui, &a);
+            show_timetable(&ui, &a);
             let due = {
                 let g = a.lock().unwrap();
                 !g.live_key.is_empty()
@@ -569,6 +621,9 @@ fn show_settings(ui: &AppWindow, s: &Settings) {
     ui.set_change_index(index(&EXTRA_CHANGE_CHOICES, s.extra_change_minutes));
     ui.set_walk_index(index(&WALK_CHOICES, s.walk_percent));
     ui.set_live_auto_index(if s.live_auto { 0 } else { 1 });
+    ui.set_modes_choices(strings(Modes::CHOICES.iter().map(|m| m.label().to_string()).collect()));
+    ui.set_modes_index(Modes::CHOICES.iter().position(|&m| m == s.modes).unwrap_or(0) as i32);
+    ui.set_auto_update_index(if s.auto_update { 0 } else { 1 });
     ui.set_options_note(
         format!(
             "Plan lists every place to change that gets you there within {} minutes of the fastest trip, quickest first.",
@@ -679,6 +734,8 @@ fn run_plan(ui: &AppWindow, app: &Shared, request: (String, String, i32, Day), q
                 if !quiet {
                     g.planned_at = Some(Instant::now());
                     let _ = std::fs::write(g.data_dir.join(LAST_TRIP_FILE), format!("{from}\t{to}"));
+                    g.recent = recent::push(&g.recent, &[&from, &to]);
+                    let _ = std::fs::write(g.data_dir.join(RECENT_FILE), recent::encode(&g.recent));
                 }
                 keep
             };
@@ -745,6 +802,7 @@ fn legend_rows(m: &JourneyMap) -> Vec<LegendRow> {
                     format!("Replacement bus: {} (orange, dashed)", line.strip_suffix(" replacement bus").unwrap_or(line)).into()
                 }
                 MapLegKind::Train => format!("{} train", l.line.as_deref().unwrap_or("")).into(),
+                MapLegKind::Tram | MapLegKind::RouteBus => l.line.clone().unwrap_or_default().into(),
             },
         })
         .collect()
@@ -871,6 +929,7 @@ fn render(map: &JourneyMap, track: Option<&TrackShapes>, view: &View) -> (String
         let color = slint::Color::from_argb_encoded(leg.color);
         let (path, width) = match leg.kind {
             MapLegKind::Train => (view.path_within(&leg.points, margin, 1.0), 6.0),
+            MapLegKind::Tram | MapLegKind::RouteBus => (view.path_within(&leg.points, margin, 1.0), 5.0),
             MapLegKind::Bus | MapLegKind::Walk => (view.dashed_path(&leg.points, 7.0, 6.0), 5.0),
         };
         lines.push(MapLine { path: path.into(), color, width });
@@ -880,8 +939,8 @@ fn render(map: &JourneyMap, track: Option<&TrackShapes>, view: &View) -> (String
 }
 
 /// Station markers, with names placed so they don't cover each other or run off the map.
-/// Start and end are named first, then changes, then (only once zoomed in, like the Kotlin
-/// map) the stops on the way; each name tries the right, left, above and below its marker,
+/// Start and end are named first, then changes, then (only once zoomed
+/// in) the stops on the way; each name tries the right, left, above and below its marker,
 /// and is left off if none of those is free.
 fn place_markers(map: &JourneyMap, view: &View) -> Vec<MapMarker> {
     let close = view.metres_per_pixel() < 12.0;
@@ -1156,12 +1215,14 @@ fn option_row(v: &OptionView, now: Option<i32>) -> OptionRow {
 type Progress = Box<dyn Fn(String, f32) + Send>;
 
 /// Runs `work` on a thread, then installs the feed in the session and updates the UI.
+/// `fresh` is for a timetable just downloaded or imported (already saved by `work`).
 fn spawn_load(
     ui: &AppWindow,
     app: &Shared,
     work: impl FnOnce(&Progress) -> Result<Feed, String> + Send + 'static,
-    save: bool,
+    fresh: bool,
 ) {
+    app.lock().unwrap().loading = true;
     let weak = ui.as_weak();
     let app = app.clone();
     std::thread::spawn(move || {
@@ -1172,46 +1233,104 @@ fn spawn_load(
                 ui.set_progress(frac);
             });
         });
-        let started = std::time::Instant::now();
-        let result = work(&progress).and_then(|feed| {
-            if save {
-                progress("Saving timetable…".into(), -1.0);
-                let path = app.lock().unwrap().data_dir.join(CACHE_FILE);
-                feed.save_cache(&path).map_err(|e| e.to_string())?;
-            }
-            Ok(feed)
-        });
-        let secs = started.elapsed().as_secs_f32();
-        let summary = result.as_ref().ok().map(|f| feed_summary(f, secs));
+        let result = work(&progress);
         let feed = result.map(Arc::new);
-        let warnings = match &feed {
-            Ok(f) => {
-                let mut g = app.lock().unwrap();
-                g.session.set_feed(f.clone());
-                g.session.ensure(local_now().0).unwrap_or_default()
+        let (warnings, due) = {
+            let mut g = app.lock().unwrap();
+            g.loading = false;
+            match &feed {
+                Ok(f) => {
+                    let dir = g.data_dir.clone();
+                    g.timetable = update::info_for(&dir, f);
+                    g.cache_stamp = cache_stamp(&dir);
+                    g.session.set_feed(f.clone());
+                    let due = g.session.settings().auto_update && freshness::needs_update(g.timetable.as_ref(), update::now_unix());
+                    (g.session.ensure(local_now().0).unwrap_or_default(), due)
+                }
+                Err(_) => (Vec::new(), false),
             }
-            Err(_) => Vec::new(),
         };
+        if due {
+            update::run_soon();
+        }
         let _ = weak.upgrade_in_event_loop(move |ui| {
             ui.set_busy("".into());
             match feed {
                 Ok(_) => {
-                    if save {
+                    if fresh {
                         widget::refresh();
                     }
                     ui.set_ready(true);
-                    ui.set_feed_summary(summary.unwrap_or_default().into());
                     ui.set_warnings(strings(warnings));
                 }
                 Err(e) => ui.set_error(e.into()),
             }
+            show_timetable(&ui, &app);
         });
     });
 }
 
-fn feed_summary(f: &Feed, secs: f32) -> String {
-    let range = f.date_range().map(|(a, b)| format!(", covers {a} to {b}")).unwrap_or_default();
-    format!("Metro trains: {} trips, {} stop times{range}. Loaded in {secs:.1} s.", f.trips.len(), f.stop_time_count())
+/// When the saved timetable file was last written.
+fn cache_stamp(dir: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(dir.join(CACHE_FILE)).and_then(|m| m.modified()).ok()
+}
+
+/// Loads the timetable again when the background job has saved a new one.
+fn reload_if_saved(ui: &AppWindow, app: &Shared) {
+    let cache = {
+        let g = app.lock().unwrap();
+        if g.loading {
+            return;
+        }
+        let stamp = cache_stamp(&g.data_dir);
+        if stamp.is_none() || stamp == g.cache_stamp {
+            return;
+        }
+        g.data_dir.join(CACHE_FILE)
+    };
+    ui.set_busy("Loading the new timetable…".into());
+    ui.set_progress(-1.0);
+    spawn_load(ui, app, move |_| Feed::load_cache(&cache).map_err(|e| e.to_string()), true);
+}
+
+/// The timetable's line on the Settings tab and, when it's missing or out of date, the
+/// warning on the Trip tab.
+fn show_timetable(ui: &AppWindow, app: &Shared) {
+    let (info, loading) = {
+        let mut g = app.lock().unwrap();
+        // The job writes the note just after the timetable, so read it again.
+        if let Some(i) = update::read_info(&g.data_dir).filter(|i| g.timetable.is_some_and(|t| i.saved >= t.saved)) {
+            g.timetable = Some(i);
+        }
+        (g.timetable, g.loading)
+    };
+    let (today, _) = local_now();
+    let now = update::now_unix();
+    if loading && info.is_none() {
+        ui.set_timetable_warning("".into());
+        ui.set_timetable_note("".into());
+        return;
+    }
+    ui.set_timetable_warning(freshness::warning(info.as_ref(), today, now, "on the Settings tab").unwrap_or_default().into());
+    ui.set_timetable_note(freshness::warning(info.as_ref(), today, now, "below").unwrap_or_default().into());
+    ui.set_feed_summary(
+        match &info {
+            Some(i) => freshness::describe(i, today.add_days(-((now - i.saved).max(0) / 86_400) as i32)),
+            None => "No timetable yet.".to_string(),
+        }
+        .into(),
+    );
+}
+
+/// What to list under a station box: the last few stations while it's empty, otherwise
+/// the stations and stops that match.
+fn matches(app: &Shared, date: Day, text: &str) -> Vec<String> {
+    let mut g = app.lock().unwrap();
+    if text.trim().is_empty() {
+        recent::suggestions(&g.recent, "")
+    } else {
+        g.session.search(date, text, 6)
+    }
 }
 
 fn newest_zip(dir: &Path) -> Option<PathBuf> {
@@ -1221,66 +1340,4 @@ fn newest_zip(dir: &Path) -> Option<PathBuf> {
         .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("zip")))
         .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
         .map(|e| e.path())
-}
-
-/// Reads a full Victorian zip or a plain metro zip into a feed.
-fn import_zip(zip: &Path, data_dir: &Path) -> Result<Feed, String> {
-    // Keep only the metro part on disk when given the full download.
-    let metro = data_dir.join("metro.zip");
-    let src = if Feed::extract_metro_zip(zip, &metro).map_err(|e| e.to_string())? { metro.as_path() } else { zip };
-    let feed = Feed::read_zip_file(src).map_err(|e| e.to_string());
-    let _ = std::fs::remove_file(&metro);
-    feed
-}
-
-/// Reports download progress every 2 MB while the zip streams through.
-struct Counting<'a, R> {
-    inner: R,
-    done: u64,
-    last: u64,
-    total: Option<u64>,
-    progress: &'a Progress,
-}
-
-impl<R: Read> Read for Counting<'_, R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = self.inner.read(buf)?;
-        self.done += n as u64;
-        if self.done - self.last > 2 << 20 {
-            self.last = self.done;
-            let mb = self.done as f32 / 1_048_576.0;
-            match self.total {
-                Some(t) => (self.progress)(
-                    format!("Downloading timetable… {mb:.0} of {:.0} MB", t as f32 / 1_048_576.0),
-                    self.done as f32 / t as f32,
-                ),
-                None => (self.progress)(format!("Downloading timetable… {mb:.0} MB"), -1.0),
-            }
-        }
-        Ok(n)
-    }
-}
-
-/// Streams the download and keeps only the metro train zip (about 26 MB): the 300 MB
-/// file is never written to the phone, and the connection closes as soon as it's copied.
-fn download_and_import(data_dir: &Path, progress: &Progress) -> Result<Feed, String> {
-    let metro = data_dir.join("metro.zip.part");
-    let resp = ureq::get(GTFS_URL).call().map_err(|e| format!("Download failed: {e}"))?;
-    let total: Option<u64> = resp.header("Content-Length").and_then(|v| v.parse().ok());
-    let reader = Counting { inner: resp.into_reader(), done: 0, last: 0, total, progress };
-    let mut out = std::io::BufWriter::new(std::fs::File::create(&metro).map_err(|e| e.to_string())?);
-    let found = Feed::extract_metro_zip_from_stream(reader, &mut out)
-        .map_err(|e| format!("Download failed: {e}. Check the connection and try again."));
-    let flushed = out.flush().map_err(|e| e.to_string());
-    drop(out);
-    let result = match (found, flushed) {
-        (Ok(true), Ok(())) => {
-            progress("Reading metro train timetable…".into(), -1.0);
-            Feed::read_zip_file(&metro).map_err(|e| e.to_string())
-        }
-        (Ok(false), _) => Err("The download has no metro train timetable (folder 2). Has the file changed?".into()),
-        (Err(e), _) | (_, Err(e)) => Err(e),
-    };
-    let _ = std::fs::remove_file(&metro);
-    result
 }

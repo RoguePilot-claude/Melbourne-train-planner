@@ -14,6 +14,61 @@ use zip::ZipArchive;
 
 pub const METRO_TRAIN_FOLDER: &str = "2";
 
+/// What runs on a route. Taken from the folder of the Victorian download it came from, so a
+/// rail replacement bus in the train timetable counts as part of the trains.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Mode {
+    #[default]
+    Train,
+    Tram,
+    Bus,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 3] = [Mode::Train, Mode::Tram, Mode::Bus];
+
+    /// The folder in the Victorian download: 2 metro train, 3 metro tram, 4 metro bus.
+    pub fn folder(self) -> &'static str {
+        match self {
+            Mode::Train => METRO_TRAIN_FOLDER,
+            Mode::Tram => "3",
+            Mode::Bus => "4",
+        }
+    }
+
+    /// Put in front of tram and bus ids, which can repeat ids from the train timetable.
+    /// Train ids stay as they are, because the live feeds name trains by them.
+    pub fn id_prefix(self) -> &'static str {
+        match self {
+            Mode::Train => "",
+            Mode::Tram => "tram:",
+            Mode::Bus => "bus:",
+        }
+    }
+
+    fn code(self) -> u8 {
+        self as u8
+    }
+
+    fn from_code(c: u8) -> Mode {
+        match c {
+            1 => Mode::Tram,
+            2 => Mode::Bus,
+            _ => Mode::Train,
+        }
+    }
+
+    /// A plain GTFS zip says what runs by route_type: 0 tram, 3 bus, anything else train.
+    /// A rail replacement bus stays with the trains.
+    fn from_route_type(route_type: &str, short_name: &str) -> Mode {
+        match route_type.trim() {
+            "0" => Mode::Tram,
+            "3" if !short_name.trim().eq_ignore_ascii_case("Replacement Bus") => Mode::Bus,
+            _ => Mode::Train,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Stop {
     pub id: String,
@@ -61,6 +116,10 @@ pub struct Route {
     pub long_name: String,
     /// route_color as 0xAARRGGBB, if the feed gives one.
     pub color: Option<u32>,
+    /// Kept after the main cache record, like platforms, so older caches still load (as
+    /// trains).
+    #[serde(skip)]
+    pub mode: Mode,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -193,61 +252,145 @@ impl Feed {
         Self::read_zip(BufReader::new(File::open(path)?))
     }
 
+    /// Reads a plain GTFS zip, or the Victorian download with metro trains, trams and buses
+    /// each in its own numbered folder. The trains must be there; trams and buses are added
+    /// when their folders are.
     pub fn read_zip<R: Read + Seek>(reader: R) -> Result<Feed> {
         let mut outer = ZipArchive::new(reader)?;
         if outer.index_for_name("stops.txt").is_some() {
-            return Self::read_archive(&mut outer);
+            return Self::read_archive(&mut outer, None, true);
         }
-        // Victorian layout: "<folder>/google_transit.zip" for each mode.
-        let inner_name = outer
-            .file_names()
-            .find(|n| {
+        let names: Vec<String> = outer.file_names().map(str::to_string).collect();
+        let inner_name = |mode: Mode| {
+            names.iter().find(|n| {
                 let n = n.replace('\\', "/");
                 let dir = n.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-                n.to_ascii_lowercase().ends_with(".zip") && dir.rsplit('/').next() == Some(METRO_TRAIN_FOLDER)
+                n.to_ascii_lowercase().ends_with(".zip") && dir.rsplit('/').next() == Some(mode.folder())
             })
-            .map(str::to_string)
-            .ok_or_else(|| Error::Missing("No stops.txt and no metro train folder (2/) in this zip".into()))?;
-        let mut bytes = Vec::new();
-        outer.by_name(&inner_name)?.read_to_end(&mut bytes)?;
-        let mut inner = ZipArchive::new(Cursor::new(bytes))?;
-        Self::read_archive(&mut inner)
-    }
-
-    /// Copies only the metro train zip out of the full Victorian download, so a phone can
-    /// keep 26 MB instead of 263 MB. Returns false if `src` is already a plain GTFS zip.
-    pub fn extract_metro_zip(src: &Path, dest: &Path) -> Result<bool> {
-        let mut outer = ZipArchive::new(BufReader::new(File::open(src)?))?;
-        if outer.index_for_name("stops.txt").is_some() {
-            return Ok(false);
+        };
+        if inner_name(Mode::Train).is_none() {
+            return Err(Error::Missing("No stops.txt and no metro train folder (2/) in this zip".into()));
         }
-        let name = outer
-            .file_names()
-            .find(|n| n.replace('\\', "/").trim_start_matches("./") == format!("{METRO_TRAIN_FOLDER}/google_transit.zip"))
-            .map(str::to_string)
-            .ok_or_else(|| Error::Missing("No 2/google_transit.zip in this download".into()))?;
-        let mut out = BufWriter::new(File::create(dest)?);
-        io::copy(&mut outer.by_name(&name)?, &mut out)?;
-        Ok(true)
+        let mut feed = Feed::default();
+        for mode in Mode::ALL {
+            let Some(name) = inner_name(mode) else { continue };
+            let mut bytes = Vec::new();
+            outer.by_name(name)?.read_to_end(&mut bytes)?;
+            let part = Self::read_archive(&mut ZipArchive::new(Cursor::new(bytes))?, Some(mode), mode == Mode::Train)?;
+            feed.absorb(part, mode.id_prefix());
+        }
+        Ok(feed)
     }
 
-    /// Copies the metro train zip out of the full Victorian download while it streams in,
-    /// then stops reading, so the 300 MB file never has to be saved. Writes it to `out` and
-    /// returns false if the stream has no `2/google_transit.zip`. The download has sizes in
-    /// its local headers, which streaming needs; Import zip still reads any layout.
-    pub fn extract_metro_zip_from_stream<R: Read, W: Write>(mut reader: R, out: &mut W) -> Result<bool> {
-        let want = format!("{METRO_TRAIN_FOLDER}/google_transit.zip");
+    /// Reads the parts that [Feed::extract_parts_from_stream] saved: trains first, then
+    /// trams and buses. Each part is a plain GTFS zip. `reading` is told each part's mode as
+    /// it starts.
+    pub fn read_parts(parts: &[(Mode, std::path::PathBuf)], mut reading: impl FnMut(Mode)) -> Result<Feed> {
+        let mut feed = Feed::default();
+        let mut sorted: Vec<&(Mode, std::path::PathBuf)> = parts.iter().collect();
+        sorted.sort_by_key(|p| p.0.code());
+        for (mode, path) in sorted {
+            reading(*mode);
+            let mut zip = ZipArchive::new(BufReader::new(File::open(path)?))?;
+            let part = Self::read_archive(&mut zip, Some(*mode), *mode == Mode::Train)?;
+            feed.absorb(part, mode.id_prefix());
+        }
+        Ok(feed)
+    }
+
+    /// Copies the metro train, tram and bus zips out of the full Victorian download while it
+    /// streams in, into `dir` as train.zip, tram.zip and bus.zip, and stops reading once it
+    /// has all three, so the 300 MB file is never saved. Returns the parts found, which is
+    /// empty when the stream is a plain GTFS zip. The download has sizes in its local
+    /// headers, which streaming needs; Import zip still reads any layout.
+    pub fn extract_parts_from_stream<R: Read>(mut reader: R, dir: &Path) -> Result<Vec<(Mode, std::path::PathBuf)>> {
+        let mut found = Vec::new();
         while let Some(mut entry) = zip::read::read_zipfile_from_stream(&mut reader)? {
-            if entry.name().replace('\\', "/").trim_start_matches("./") == want {
-                io::copy(&mut entry, out)?;
-                return Ok(true);
+            let name = entry.name().replace('\\', "/");
+            let name = name.trim_start_matches("./");
+            let mode = Mode::ALL.into_iter().find(|m| name == format!("{}/google_transit.zip", m.folder()));
+            if let Some(mode) = mode {
+                if !found.iter().any(|(m, _)| *m == mode) {
+                    let path = dir.join(format!("{}.zip", part_name(mode)));
+                    let mut out = BufWriter::new(File::create(&path)?);
+                    io::copy(&mut entry, &mut out)?;
+                    out.flush()?;
+                    found.push((mode, path));
+                    if found.len() == Mode::ALL.len() {
+                        break;
+                    }
+                }
             }
             // Dropping the entry reads past it to the next one.
         }
-        Ok(false)
+        Ok(found)
     }
 
-    fn read_archive<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<Feed> {
+    /// Copies the train, tram and bus parts out of a full Victorian download on disk, like
+    /// [Feed::extract_parts_from_stream]. Empty when `src` is already a plain GTFS zip.
+    pub fn extract_parts(src: &Path, dir: &Path) -> Result<Vec<(Mode, std::path::PathBuf)>> {
+        let mut outer = ZipArchive::new(BufReader::new(File::open(src)?))?;
+        if outer.index_for_name("stops.txt").is_some() {
+            return Ok(Vec::new());
+        }
+        let names: Vec<String> = outer.file_names().map(str::to_string).collect();
+        let mut found = Vec::new();
+        for mode in Mode::ALL {
+            let want = format!("{}/google_transit.zip", mode.folder());
+            let Some(name) = names.iter().find(|n| n.replace('\\', "/").trim_start_matches("./") == want) else { continue };
+            let path = dir.join(format!("{}.zip", part_name(mode)));
+            let mut out = BufWriter::new(File::create(&path)?);
+            io::copy(&mut outer.by_name(name)?, &mut out)?;
+            out.flush()?;
+            found.push((mode, path));
+        }
+        Ok(found)
+    }
+
+    /// Adds another part of the network: its ids get `prefix`, and its indexes move past
+    /// this feed's. Track shapes are kept only from the trains, for the map's railway.
+    pub fn absorb(&mut self, other: Feed, prefix: &str) {
+        let (stops0, routes0, trips0, services0) =
+            (self.stops.len() as u32, self.routes.len() as u32, self.trips.len() as u32, self.services.len() as u32);
+        let id = |s: String| if prefix.is_empty() { s } else { format!("{prefix}{s}") };
+        self.stops.extend(other.stops.into_iter().map(|s| Stop { id: id(s.id), parent: s.parent.map(|p| p + stops0), ..s }));
+        self.routes.extend(other.routes.into_iter().map(|r| Route { id: id(r.id), ..r }));
+        self.trips.extend(
+            other.trips.into_iter().map(|t| Trip { id: id(t.id), route: t.route + routes0, service: t.service + services0, ..t }),
+        );
+        self.stop_times.extend(
+            other.stop_times.into_iter().map(|v| v.into_iter().map(|st| StopTime { stop: st.stop + stops0, ..st }).collect()),
+        );
+        self.services.extend(other.services.into_iter().map(id));
+        self.calendars.extend(other.calendars.into_iter().map(|c| Calendar { service: c.service + services0, ..c }));
+        self.calendar_dates.extend(other.calendar_dates.into_iter().map(|c| CalendarDate { service: c.service + services0, ..c }));
+        self.transfers.extend(other.transfers.into_iter().map(|t| Transfer {
+            from_stop: t.from_stop + stops0,
+            to_stop: t.to_stop + stops0,
+            from_trip: t.from_trip.map(|x| x + trips0),
+            to_trip: t.to_trip.map(|x| x + trips0),
+            ..t
+        }));
+        if self.shapes.is_empty() {
+            self.shapes = other.shapes;
+        }
+    }
+
+    /// How many routes of each mode: (trains, trams, buses).
+    pub fn mode_counts(&self) -> (usize, usize, usize) {
+        let mut n = (0, 0, 0);
+        for t in &self.trips {
+            match self.routes[t.route as usize].mode {
+                Mode::Train => n.0 += 1,
+                Mode::Tram => n.1 += 1,
+                Mode::Bus => n.2 += 1,
+            }
+        }
+        n
+    }
+
+    /// One plain GTFS zip. `mode` is what runs on every route, or None to go by route_type.
+    fn read_archive<R: Read + Seek>(zip: &mut ZipArchive<R>, mode: Option<Mode>, with_shapes: bool) -> Result<Feed> {
         let mut feed = Feed::default();
         let mut stop_ix: HashMap<String, u32> = HashMap::new();
         let mut parents: Vec<Option<String>> = Vec::new();
@@ -274,9 +417,11 @@ impl Feed {
         read_csv(zip, "routes.txt", true, |h, r| {
             let id = h.get(r, "route_id").to_string();
             route_ix.insert(id.clone(), feed.routes.len() as u32);
+            let short = h.get(r, "route_short_name");
             feed.routes.push(Route {
                 id,
-                short_name: h.get(r, "route_short_name").to_string(),
+                mode: mode.unwrap_or_else(|| Mode::from_route_type(h.get(r, "route_type"), short)),
+                short_name: short.to_string(),
                 long_name: h.get(r, "route_long_name").to_string(),
                 color: parse_gtfs_color(h.get(r, "route_color")),
             });
@@ -329,7 +474,7 @@ impl Feed {
             let (Some(&t), Some(&stop)) = (trip_ix.get(h.get(r, "trip_id")), stop_ix.get(h.get(r, "stop_id"))) else { return };
             let arr = parse_gtfs_time(h.get(r, "arrival_time"));
             let dep = parse_gtfs_time(h.get(r, "departure_time"));
-            // Rows with no times are untimed stops; skipped, as in the Kotlin reader.
+            // Rows with no times are untimed stops; skipped.
             let (Some(arrival), Some(departure)) = (arr.or(dep), dep.or(arr)) else { return };
             let seq: u32 = h.get(r, "stop_sequence").parse().unwrap_or(0);
             times[t as usize].push((seq, StopTime { stop, arrival, departure }));
@@ -353,7 +498,9 @@ impl Feed {
                 to_trip: trip_ix.get(h.get(r, "to_trip_id")).copied(),
             });
         })?;
-        feed.shapes = read_shapes(zip)?;
+        if with_shapes {
+            feed.shapes = read_shapes(zip)?;
+        }
         Ok(feed)
     }
 
@@ -383,6 +530,9 @@ impl Feed {
             // before them.
             let platforms: Vec<&str> = self.stops.iter().map(|s| s.platform.as_str()).collect();
             bincode::serialize_into(&mut w, &platforms)?;
+            // Then what runs on each route; older caches end before it and load as trains.
+            let modes: Vec<u8> = self.routes.iter().map(|r| r.mode.code()).collect();
+            bincode::serialize_into(&mut w, &modes)?;
         }
         std::fs::rename(tmp, path)?;
         Ok(())
@@ -402,7 +552,22 @@ impl Feed {
                 s.platform = p;
             }
         }
+        let modes: Vec<u8> = bincode::deserialize_from(&mut r).unwrap_or_default();
+        if modes.len() == feed.routes.len() {
+            for (route, m) in feed.routes.iter_mut().zip(modes) {
+                route.mode = Mode::from_code(m);
+            }
+        }
         Ok(feed)
+    }
+}
+
+/// File name of a part copied out of the download.
+fn part_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Train => "train",
+        Mode::Tram => "tram",
+        Mode::Bus => "bus",
     }
 }
 
@@ -524,16 +689,66 @@ mod tests {
         w.finish().unwrap().into_inner()
     }
 
+    fn part(stop: &str, name: &str, route_type: &str) -> Vec<u8> {
+        let stops = format!("stop_id,stop_name,stop_lat,stop_lon\n{stop},{name},-37.8,144.9\n");
+        let routes = format!("route_id,route_short_name,route_long_name,route_type\nR,{name},{name} Line,{route_type}\n");
+        let trips = "route_id,service_id,trip_id\nR,S,T\n";
+        let times = format!("trip_id,stop_id,arrival_time,departure_time,stop_sequence\nT,{stop},08:00:00,08:00:00,1\n");
+        let cal = "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\nS,1,1,1,1,1,0,0,20261201,20261231\n";
+        zip_of(&[
+            ("stops.txt", stops.as_bytes()),
+            ("routes.txt", routes.as_bytes()),
+            ("trips.txt", trips.as_bytes()),
+            ("stop_times.txt", times.as_bytes()),
+            ("calendar.txt", cal.as_bytes()),
+        ])
+    }
+
     #[test]
-    fn metro_zip_is_copied_out_of_a_streamed_download() {
-        let inner = zip_of(&[("stops.txt", b"stop_id,stop_name\nW,Westall\n")]);
-        let decoy = zip_of(&[("stops.txt", b"stop_id,stop_name\nT1,Tram stop\n")]);
-        let outer = zip_of(&[("1/google_transit.zip", &decoy), ("2/google_transit.zip", &inner), ("3/google_transit.zip", &decoy)]);
-        let mut out = Vec::new();
-        assert!(Feed::extract_metro_zip_from_stream(Cursor::new(&outer), &mut out).unwrap());
-        assert_eq!(out, inner);
-        // A plain feed has no metro folder to copy out.
-        assert!(!Feed::extract_metro_zip_from_stream(Cursor::new(&inner), &mut Vec::new()).unwrap());
+    fn trains_trams_and_buses_are_copied_out_of_a_streamed_download() {
+        let train = part("1", "Westall", "2");
+        let tram = part("1", "Swanston St", "0");
+        let bus = part("1", "Centre Rd", "3");
+        let regional = part("9", "Geelong", "2");
+        let outer = zip_of(&[
+            ("1/google_transit.zip", &regional),
+            ("2/google_transit.zip", &train),
+            ("3/google_transit.zip", &tram),
+            ("4/google_transit.zip", &bus),
+        ]);
+        let dir = std::env::temp_dir().join(format!("mtp-parts-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let parts = Feed::extract_parts_from_stream(Cursor::new(&outer), &dir).unwrap();
+        assert_eq!(parts.iter().map(|p| p.0).collect::<Vec<_>>(), vec![Mode::Train, Mode::Tram, Mode::Bus]);
+        assert_eq!(std::fs::read(&parts[1].1).unwrap(), tram);
+        let feed = Feed::read_parts(&parts, |_| {}).unwrap();
+        // The same stop id "1" in each part stays three different stops.
+        let ids: Vec<&str> = feed.stops.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["1", "tram:1", "bus:1"]);
+        assert_eq!(feed.routes.iter().map(|r| r.mode).collect::<Vec<_>>(), vec![Mode::Train, Mode::Tram, Mode::Bus]);
+        assert_eq!(feed.stop_times[2][0].stop, 2);
+        assert_eq!(feed.trips[2].service, 2);
+        assert_eq!(feed.services, vec!["S", "tram:S", "bus:S"]);
+        assert_eq!(feed.mode_counts(), (1, 1, 1));
+        // Reading the whole download at once gives the same, and the modes survive the cache.
+        let whole = Feed::read_zip(Cursor::new(&outer)).unwrap();
+        assert_eq!(whole.stops.len(), 3);
+        let path = dir.join("feed.cache");
+        whole.save_cache(&path).unwrap();
+        let back = Feed::load_cache(&path).unwrap();
+        assert_eq!(back.routes.iter().map(|r| r.mode).collect::<Vec<_>>(), vec![Mode::Train, Mode::Tram, Mode::Bus]);
+        // A plain zip goes by route_type, and has no parts to copy out.
+        let plain = Feed::read_zip(Cursor::new(&tram)).unwrap();
+        assert_eq!(plain.routes[0].mode, Mode::Tram);
+        assert!(Feed::extract_parts_from_stream(Cursor::new(&train), &dir).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replacement_buses_stay_with_the_trains() {
+        assert_eq!(Mode::from_route_type("3", "Replacement Bus"), Mode::Train);
+        assert_eq!(Mode::from_route_type("3", "903"), Mode::Bus);
+        assert_eq!(Mode::from_route_type("", "Upfield"), Mode::Train);
     }
 
     #[test]

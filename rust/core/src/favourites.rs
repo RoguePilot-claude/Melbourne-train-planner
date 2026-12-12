@@ -1,5 +1,5 @@
 //! Saved trips: just the two station names, kept as plain text (one "From<TAB>To" per
-//! line, the same as the Kotlin app) so they plan on any day's timetable. Newest first.
+//! line) so they plan on any day's timetable. Newest first.
 
 use crate::timetable::normalise_name;
 
@@ -70,7 +70,6 @@ mod tests {
         assert!(contains(&list, "Westall", "Upfield"));
         assert_eq!(remove(&list, &Favourite::new("Westall", "Upfield")), vec![Favourite::new("Upfield", "Westall")]);
         assert!(decode("junk\n\t\n").is_empty());
-        // The Kotlin app writes the same text.
         assert_eq!(encode(&[Favourite::new("Westall", "Upfield")]), "Westall\tUpfield");
     }
 }

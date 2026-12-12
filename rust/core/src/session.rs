@@ -13,7 +13,8 @@ use std::sync::Arc;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LegView {
-    /// "ride", "bus" (a replacement bus) or "walk".
+    /// "ride" (a train), "bus" (a replacement bus), "tram", "busroute" (an ordinary bus) or
+    /// "walk".
     pub kind: &'static str,
     pub title: String,
     pub detail: String,
@@ -95,6 +96,11 @@ impl Session {
         if s.extra_change_minutes != self.settings.extra_change_minutes || s.walk_percent != self.settings.walk_percent {
             self.tuned = None;
         }
+        if s.modes != self.settings.modes {
+            self.built = None;
+            self.live_tt = None;
+            self.tuned = None;
+        }
         self.settings = s;
     }
 
@@ -148,7 +154,7 @@ impl Session {
     pub fn ensure(&mut self, date: Date) -> Option<Vec<String>> {
         let feed = self.feed.as_ref()?;
         if self.built.as_ref().map(|b| b.0) != Some(date) {
-            let b = timetable::build(feed, date, &self.links);
+            let b = timetable::build_with(feed, date, &self.links, self.settings.modes.list());
             self.built = Some((date, b.timetable, b.warnings));
         }
         self.built.as_ref().map(|b| b.2.clone())
@@ -167,24 +173,23 @@ impl Session {
         if q.is_empty() {
             return Vec::new();
         }
-        let mut served: Vec<&str> = tt
-            .stations
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !tt.footpaths_from[*i].is_empty() || tt.connections.iter().any(|c| c.from as usize == *i))
-            .map(|(_, s)| s.name.as_str())
+        // (not a train station, name): train stations sort first among equal matches.
+        let mut served: Vec<(bool, &str)> = (0..tt.stations.len() as u32)
+            .filter(|&i| tt.is_served(i))
+            .map(|i| (!tt.is_train_station(i), tt.station(i).name.as_str()))
             .collect();
         served.sort_unstable();
-        served.dedup();
-        if served.iter().any(|n| n.to_lowercase() == q) {
+        let mut seen = std::collections::HashSet::new();
+        served.retain(|n| seen.insert(n.1));
+        if served.iter().any(|n| n.1.to_lowercase() == q) {
             return Vec::new();
         }
-        let starts = served.iter().filter(|n| n.to_lowercase().starts_with(&q));
+        let starts = served.iter().filter(|n| n.1.to_lowercase().starts_with(&q));
         let contains = served.iter().filter(|n| {
-            let l = n.to_lowercase();
+            let l = n.1.to_lowercase();
             !l.starts_with(&q) && l.contains(&q)
         });
-        starts.chain(contains).take(max).map(|s| s.to_string()).collect()
+        starts.chain(contains).take(max).map(|s| s.1.to_string()).collect()
     }
 
     /// The exact station name for what the user typed, if there is one.
@@ -304,7 +309,12 @@ fn leg_view(tt: &Timetable, leg: &Leg) -> LegView {
                 .collect::<Vec<_>>()
                 .join("\n");
             LegView {
-                kind: if is_bus(tt, leg) { "bus" } else { "ride" },
+                kind: match tt.line_mode(segs[0].0) {
+                    crate::gtfs::Mode::Tram => "tram",
+                    crate::gtfs::Mode::Bus => "busroute",
+                    crate::gtfs::Mode::Train if is_bus(tt, leg) => "bus",
+                    crate::gtfs::Mode::Train => "ride",
+                },
                 title: format!(
                     "{}  {} to {}",
                     clock(start),
@@ -353,9 +363,9 @@ pub(crate) mod tests {
         Feed {
             stops: vec![stop("W", "Westall"), stop("T", "Town Hall"), stop("A", "Arden"), stop("N", "North Melbourne"), stop("U", "Upfield")],
             routes: vec![
-                Route { id: "CBE".into(), short_name: "Cranbourne".into(), long_name: "Cranbourne Line".into(), color: None },
-                Route { id: "SUY".into(), short_name: "Sunbury".into(), long_name: "Sunbury Line".into(), color: None },
-                Route { id: "UFD".into(), short_name: "Upfield".into(), long_name: "Upfield Line".into(), color: None },
+                Route { id: "CBE".into(), short_name: "Cranbourne".into(), long_name: "Cranbourne Line".into(), color: None, mode: Mode::Train },
+                Route { id: "SUY".into(), short_name: "Sunbury".into(), long_name: "Sunbury Line".into(), color: None, mode: Mode::Train },
+                Route { id: "UFD".into(), short_name: "Upfield".into(), long_name: "Upfield Line".into(), color: None, mode: Mode::Train },
             ],
             trips: vec![
                 Trip { id: "c1".into(), route: 0, service: 0, headsign: "West Footscray via Metro Tunnel".into() },
@@ -449,6 +459,55 @@ pub(crate) mod tests {
         let v = |t: &str, r: &str| crate::live::Vehicle { trip_id: t.into(), route_id: r.into(), lat: -37.7, lon: 144.9, ..Default::default() };
         pos.vehicles = vec![v("u1", "UFD"), v("u9", "UFD"), v("x", "PKM")];
         assert_eq!(s.live_trains(0, &pos), vec![(-37.7, 144.9, true), (-37.7, 144.9, false)]);
+    }
+
+    /// [feed] with a tram from a stop 150 m from Upfield station to a stop in Coburg, and a
+    /// bus stop 2 km away that nothing walks to.
+    fn feed_with_tram() -> Feed {
+        let mut f = feed();
+        f.stops[4].lat = -37.6660;
+        f.stops[4].lon = 144.9460;
+        let mut tram = Feed {
+            stops: vec![
+                Stop { id: "1".into(), name: "Upfield Station/Railway Pde".into(), parent: None, location_type: 0, lat: -37.6674, lon: 144.9460, platform: String::new() },
+                Stop { id: "2".into(), name: "Bell St/Sydney Rd".into(), parent: None, location_type: 0, lat: -37.7440, lon: 144.9630, platform: String::new() },
+            ],
+            routes: vec![Route { id: "19".into(), short_name: "19".into(), long_name: "North Coburg - Flinders St".into(), color: None, mode: Mode::Tram }],
+            trips: vec![Trip { id: "t1".into(), route: 0, service: 0, headsign: "Flinders Street".into() }],
+            stop_times: vec![vec![
+                StopTime { stop: 0, arrival: 9 * 3600 + 40 * 60, departure: 9 * 3600 + 40 * 60 },
+                StopTime { stop: 1, arrival: 10 * 3600, departure: 10 * 3600 },
+            ]],
+            services: vec!["WD".into()],
+            calendars: vec![Calendar { service: 0, days: 0b11111, start: Date::from_ymd(2026, 12, 1), end: Date::from_ymd(2026, 12, 31) }],
+            ..Default::default()
+        };
+        tram.stops.push(Stop { id: "3".into(), name: "Far Away".into(), parent: None, location_type: 0, lat: -37.70, lon: 144.90, platform: String::new() });
+        f.absorb(tram, Mode::Tram.id_prefix());
+        f
+    }
+
+    #[test]
+    fn trams_plan_with_a_walk_from_the_station_and_can_be_left_out() {
+        let mut s = Session::default();
+        s.set_feed(Arc::new(feed_with_tram()));
+        let d = Date::from_ymd(2026, 12, 14);
+        // Train stations come first in the search, then stops.
+        assert_eq!(s.search(d, "upf", 6), vec!["Upfield", "Upfield Station/Railway Pde"]);
+        let rows = s.plan(d, "Westall", "Bell St/Sydney Rd", 7 * 3600 + 55 * 60).unwrap();
+        let legs = &rows[0].legs;
+        assert_eq!(rows[0].arrive, "10:00", "{rows:?}");
+        assert_eq!(legs.last().unwrap().kind, "tram");
+        assert!(legs.last().unwrap().title.contains("Tram 19 to Flinders Street"), "{legs:?}");
+        assert!(legs.iter().any(|l| l.kind == "walk" && l.title.contains("Walk to Upfield Station/Railway Pde")), "{legs:?}");
+        // The map draws the tram stop to stop, in tram green.
+        let map = rows[0].map.as_ref().unwrap();
+        let tram = map.legs.iter().find(|l| l.kind == crate::map::MapLegKind::Tram).unwrap();
+        assert_eq!(tram.color, 0xFF78_BE20);
+        // Trains only: no way to get there.
+        s.set_settings(Settings { modes: crate::settings::Modes::TrainsOnly, ..Settings::default() });
+        assert!(s.plan(d, "Westall", "Bell St/Sydney Rd", 7 * 3600 + 55 * 60).is_err());
+        assert_eq!(s.plan(d, "Westall", "Upfield", 7 * 3600 + 55 * 60).unwrap()[0].arrive, "09:26");
     }
 
     #[test]

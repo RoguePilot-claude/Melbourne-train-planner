@@ -1,5 +1,5 @@
-//! The home-screen widget: the next trains for one saved trip, as plain lines, the same as
-//! the Kotlin app's widget. The Android crate fills these into the widget's views.
+//! The home-screen widget: the next trains for one saved trip, as plain lines. The Android
+//! crate fills these into the widget's views.
 
 use crate::favourites::Favourite;
 use crate::live::{LiveFeed, LiveLevel};
@@ -18,17 +18,24 @@ pub struct WidgetView {
     pub footer: String,
     /// Whether the way-back button makes sense (a saved trip is shown).
     pub can_flip: bool,
+    /// A warning that the timetable is out of date, or empty.
+    pub warning: String,
 }
 
 impl WidgetView {
     fn message(title: String, text: &str, can_flip: bool) -> WidgetView {
-        WidgetView { title, rows: vec![text.to_string()], footer: String::new(), can_flip }
+        WidgetView { title, rows: vec![text.to_string()], footer: String::new(), can_flip, warning: String::new() }
     }
 
     /// The view as one string for the trip across to the widget's Java code: title, footer,
-    /// "1" or "0" for the way-back button, then the rows, split by U+001E.
+    /// "1" or "0" for the way-back button, the warning, then the rows, split by U+001E.
     pub fn encode(&self) -> String {
-        let mut parts = vec![self.title.clone(), self.footer.clone(), if self.can_flip { "1" } else { "0" }.to_string()];
+        let mut parts = vec![
+            self.title.clone(),
+            self.footer.clone(),
+            if self.can_flip { "1" } else { "0" }.to_string(),
+            self.warning.clone(),
+        ];
         parts.extend(self.rows.iter().cloned());
         parts.join("\u{1e}")
     }
@@ -108,7 +115,7 @@ pub fn widget_view(
         LiveState::Loaded(_) if times_live => ", with live times",
         LiveState::Loaded(_) => ", live",
     };
-    WidgetView { title, rows, footer: format!("Worked out at {}{live_text}", clock(now)), can_flip: true }
+    WidgetView { title, rows, footer: format!("Worked out at {}{live_text}", clock(now)), can_flip: true, warning: String::new() }
 }
 
 #[cfg(test)]
@@ -132,7 +139,7 @@ mod tests {
         assert_eq!(w.rows[0], "08:00 → 09:26  in 5 min\nChange at Arden, walk to North Melbourne", "{w:?}");
         assert_eq!(w.footer, "Worked out at 07:55");
         assert!(w.can_flip);
-        assert_eq!(w.encode().split('\u{1e}').count(), 3 + w.rows.len());
+        assert_eq!(w.encode().split('\u{1e}').count(), 4 + w.rows.len());
 
         // Live news: the Upfield train is 3 min late.
         let mut feed = LiveFeed::default();

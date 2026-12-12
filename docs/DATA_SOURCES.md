@@ -7,16 +7,17 @@ Checked on 11 December 2026. Each fact says where it was read.
 - Publisher: Transport Victoria Open Data Portal, dataset "GTFS Schedule".
   https://opendata.transport.vic.gov.au/dataset/gtfs-schedule
 - One zip, about 263 MB, covering every mode. Inside, each mode is a numbered folder
-  holding its own GTFS zip: 1 regional train, **2 metropolitan train**, 3 tram, 4 bus,
+  holding its own GTFS zip: 1 regional train, **2 metropolitan train**, **3 tram**, **4 bus**
+  (the three the app uses),
   5 regional coach, 6 regional bus, 10 interstate, 11 SkyBus.
 - Updated weekly (or as needed); each export covers a rolling 30 days.
 - Licence: Creative Commons Attribution 4.0. Attribute "Transport Victoria" in the app's
   About screen.
 - The dataset page shows a direct download and does not say an account is needed.
-  The download address on the page at the time of writing is the app's default
-  (`gtfsScheduleUrl` in local.properties overrides it).
+  The download address on the page at the time of writing is the app's (`GTFS_URL` in
+  `rust/android/src/lib.rs`).
 
-## Live delays: GTFS Realtime (used by both apps)
+## Live delays: GTFS Realtime (metro trains only)
 
 - Dataset "GTFS Realtime" on the same portal:
   https://opendata.transport.vic.gov.au/dataset/gtfs-realtime
@@ -24,14 +25,14 @@ Checked on 11 December 2026. Each fact says where it was read.
   Protocol Buffers, GTFS-R standard.
 - Needs an API key from a free portal account (My Account, Profile, API tokens). The
   dataset page names the header `KeyID`; the OpenAPI files name it
-  `Ocp-Apim-Subscription-Key`. The apps send both. Limit: 24 calls per 60 seconds.
+  `Ocp-Apim-Subscription-Key`. The app sends both. Limit: 24 calls per 60 seconds.
 - Addresses used (from the OpenAPI files):
   `https://api.opendata.transport.vic.gov.au/opendata/public-transport/gtfs/realtime/v1/metro/trip-updates`
   `.../metro/service-alerts` and `.../metro/vehicle-positions` (train positions for the
   map; read on a best-effort basis, so a failure there doesn't stop delays showing).
 - Platforms come from the `platform_code` column of `stops.txt`; when it is empty the
   stop name is checked for "Platform N".
-- The apps match live trips to timetable trips by GTFS `trip_id`, and stops by
+- The app matches live trips to timetable trips by GTFS `trip_id`, and stops by
   `stop_id`. That the realtime ids equal the schedule ids is the GTFS-R standard but has
   not been checked against the live feed yet (it needs a key).
 - The portal moved API access to its own accounts in 2025; old keys from the previous
@@ -92,7 +93,7 @@ wins changes through the day with the loop direction and how the trains line up.
 
 - Checked against the 4 Dec 2026 feed: `transfers.txt` in the metro train zip has only
   in-seat links (`transfer_type` 4, Metro Tunnel trains carrying on as another line at
-  Town Hall), no walks. The walks come from `app/src/main/assets/walking_links.txt`.
+  Town Hall), no walks. The walks come from `rust/core/src/links.rs`.
 - The metro zip also has "Replacement Bus" routes (route type 400 like the trains);
   the planner names them after their line, for example "Upfield replacement bus".
 - Exact GTFS station names (the app matches loosely, for example "Flinders Street"

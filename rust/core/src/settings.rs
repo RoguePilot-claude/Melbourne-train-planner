@@ -1,7 +1,8 @@
 //! The Settings tab: how much slower a change option may be than the fastest, extra time to
-//! change trains, walking pace and whether live info updates by itself. Kept as plain
-//! "key=value" lines, the same choices as the Kotlin app.
+//! change trains, walking pace, whether live info updates by itself, which kinds of transport
+//! to plan with and whether the timetable updates by itself. Kept as plain "key=value" lines.
 
+use crate::gtfs::Mode;
 use crate::timetable::Timetable;
 use crate::Seconds;
 
@@ -12,6 +13,44 @@ pub const EXTRA_CHANGE_CHOICES: [i32; 3] = [0, 2, 5];
 /// Walking pace as a percentage of the timetable's walking times (125 = a quarter slower).
 pub const WALK_CHOICES: [i32; 3] = [100, 125, 150];
 
+/// What to plan with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Modes {
+    #[default]
+    All,
+    TrainsAndTrams,
+    TrainsOnly,
+}
+
+impl Modes {
+    /// In the order the Settings tab lists them.
+    pub const CHOICES: [Modes; 3] = [Modes::All, Modes::TrainsAndTrams, Modes::TrainsOnly];
+
+    pub fn list(self) -> &'static [Mode] {
+        match self {
+            Modes::All => &Mode::ALL,
+            Modes::TrainsAndTrams => &[Mode::Train, Mode::Tram],
+            Modes::TrainsOnly => &[Mode::Train],
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Modes::All => "Trains, trams and buses",
+            Modes::TrainsAndTrams => "Trains and trams",
+            Modes::TrainsOnly => "Trains only",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Modes::All => "all",
+            Modes::TrainsAndTrams => "trams",
+            Modes::TrainsOnly => "trains",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub cutoff_minutes: i32,
@@ -19,11 +58,14 @@ pub struct Settings {
     pub walk_percent: i32,
     /// Refresh live info every two minutes for an hour after planning.
     pub live_auto: bool,
+    pub modes: Modes,
+    /// Download a new timetable by itself about once a week, on Wi-Fi.
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { cutoff_minutes: 30, extra_change_minutes: 0, walk_percent: 100, live_auto: true }
+        Settings { cutoff_minutes: 30, extra_change_minutes: 0, walk_percent: 100, live_auto: true, modes: Modes::All, auto_update: true }
     }
 }
 
@@ -35,8 +77,13 @@ impl Settings {
 
     pub fn encode(&self) -> String {
         format!(
-            "cutoff_minutes={}\nextra_change_minutes={}\nwalk_percent={}\nlive_auto={}\n",
-            self.cutoff_minutes, self.extra_change_minutes, self.walk_percent, self.live_auto
+            "cutoff_minutes={}\nextra_change_minutes={}\nwalk_percent={}\nlive_auto={}\nmodes={}\nauto_update={}\n",
+            self.cutoff_minutes,
+            self.extra_change_minutes,
+            self.walk_percent,
+            self.live_auto,
+            self.modes.key(),
+            self.auto_update
         )
     }
 
@@ -53,6 +100,12 @@ impl Settings {
                 ("extra_change_minutes", Some(n)) if EXTRA_CHANGE_CHOICES.contains(&n) => s.extra_change_minutes = n,
                 ("walk_percent", Some(n)) if WALK_CHOICES.contains(&n) => s.walk_percent = n,
                 ("live_auto", _) if v == "true" || v == "false" => s.live_auto = v == "true",
+                ("auto_update", _) if v == "true" || v == "false" => s.auto_update = v == "true",
+                ("modes", _) => {
+                    if let Some(m) = Modes::CHOICES.into_iter().find(|m| m.key() == v) {
+                        s.modes = m;
+                    }
+                }
                 _ => {}
             }
         }
@@ -90,10 +143,7 @@ pub fn tuned(tt: &Timetable, s: &Settings) -> Option<Timetable> {
         &footpaths,
         Some(tt.min_change.iter().map(|m| m + extra).collect()),
     );
-    out.line_colors = tt.line_colors.clone();
-    out.stop_station = tt.stop_station.clone();
-    out.route_line = tt.route_line.clone();
-    out.platform_names = tt.platform_names.clone();
+    out.copy_extras_from(tt);
     Some(out)
 }
 
@@ -104,10 +154,17 @@ mod tests {
 
     #[test]
     fn settings_round_trip_and_ignore_odd_values() {
-        let s = Settings { cutoff_minutes: 45, extra_change_minutes: 5, walk_percent: 125, live_auto: false };
+        let s = Settings {
+            cutoff_minutes: 45,
+            extra_change_minutes: 5,
+            walk_percent: 125,
+            live_auto: false,
+            modes: Modes::TrainsAndTrams,
+            auto_update: false,
+        };
         assert_eq!(Settings::decode(&s.encode()), s);
         assert_eq!(Settings::decode(""), Settings::default());
-        let odd = Settings::decode("cutoff_minutes=7\nwalk_percent=abc\nlive_auto=maybe\nother=1\nextra_change_minutes=2");
+        let odd = Settings::decode("cutoff_minutes=7\nwalk_percent=abc\nlive_auto=maybe\nother=1\nextra_change_minutes=2\nmodes=boats");
         assert_eq!(odd, Settings { extra_change_minutes: 2, ..Settings::default() });
     }
 

@@ -3,8 +3,6 @@
 //!   trainplanner <gtfs.zip|feed.cache> <from> <to> [HH:MM] [YYYY-MM-DD]
 //!       [--via 'Caulfield:Frankston;Town Hall>Flinders Street'] [--links walking_links.txt]
 //!       [--save-cache feed.cache] [--map journey.geojson]
-//!
-//! Same arguments and output layout as the Kotlin `:gtfs:run` check, so the two can be diffed.
 
 use std::path::Path;
 use std::process::exit;
@@ -127,7 +125,7 @@ fn main() {
     eprintln!("(planned {} options in {planned_ms} ms)", rows.len());
 
     if let Some(path) = map_file {
-        // How much of the network the map can draw along the real track, as the Kotlin tool reports.
+        // How much of the network the map can draw along the real track, as a check on the shapes.
         let t2 = Instant::now();
         let shapes = TrackShapes::new(&feed.shapes);
         let mut hops: Vec<(u32, u32)> = tt.connections.iter().map(|c| (c.from, c.to)).collect();

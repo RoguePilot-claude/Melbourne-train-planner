@@ -2,54 +2,61 @@
 
 ## Goal
 
-Plan Melbourne metro train trips and compare where to change trains, side by side:
-arrival time, waiting, walking and number of changes. Works offline once the timetable
-is loaded. Knows the Metro Tunnel walking links.
+Plan Melbourne trips by train, tram and bus and compare where to change, side by side:
+arrival time, waiting, walking and number of changes. Works offline once the timetable is
+saved. Knows the Metro Tunnel walking links.
+
+The app was first written in Kotlin (Jetpack Compose and Room); that version was removed
+in build 12 and its last state is on the `kotlin-final` branch.
 
 ## Modules
 
 ```
-routing/   Pure Kotlin. Timetable model, Connection Scan router, Planner (pinned
-           interchanges, suggestions, comparison). No Android, fully unit tested.
-gtfs/      Pure Kotlin. Streaming GTFS zip reader (handles the Victorian zip-in-zip
-           layout), service calendar, TimetableBuilder (GTFS -> routing.Timetable for
-           one day), walking links, and a desktop command-line check.
-app/       Android (Kotlin, Jetpack Compose, Room). Import, storage, screens.
+rust/core/     No Android. GTFS reader (handles the Victorian zip-in-zip layout), service
+               calendar, timetable builder, Connection Scan router, planner (pinned
+               interchanges, suggestions, comparison), live feeds, journey map, app
+               session, settings, saved trips, recent stations, timetable age, widget
+               text. Fully unit tested.
+rust/cli/      Desktop check against the real timetable.
+rust/android/  The Android app: Slint UI and app logic in Rust (src/, ui/app.slint), plus
+               two small Java classes in java/: the home-screen widget and the job that
+               updates the timetable in the background.
 ```
 
-Keeping `routing` and `gtfs` free of Android means they build and test on any PC with
-Java, and the same code runs in the app.
+Keeping the core free of Android means it builds and tests on any PC, and the same code
+runs in the app, the widget and the background job.
 
 ## Data flow
 
 ```
-Transport Victoria gtfs.zip (or a picked file)
-   │  streamed; folder 2 (metro train, ~26 MB) copied to the cache, connection closed
+Transport Victoria gtfs.zip (download or import)
+   │  streamed; folders 2 (metro train), 3 (metro tram) and 4 (metro bus) copied out,
+   │  connection closed
    ▼
-GtfsReader ──► GtfsSink ──► Room (stops, routes, trips, stop_times, calendar, ...)
-                                   │  per day, on demand
-                                   ▼
-                TimetableRepository: active services for the day (and the day before,
-                for trains after midnight) ──► TimetableBuilder ──► Timetable in memory
-                                   │
-                                   ▼
-                     Planner.compare / Planner.via ──► Compose screen
+Feed::read_parts: each part read, ids prefixed ("tram:", "bus:"), one Feed
+   │  saved as feed.cache (bincode) + timetable_info.txt (when, dates, format)
+   ▼
+Session: per day, on demand, Timetable::build_with(feed, day, links, modes)
+   │  active services for the day (and the day before, for trips after midnight)
+   ▼
+Planner::compare / Planner::via ──► Slint screen, map, widget
 ```
 
-- **Import** streams the download and copies out only folder 2's zip (about 26 MB) at
-  network speed, closes the connection, then writes that to Room; the 300 MB download
-  never sits on the phone. The first version wrote to Room while still reading the
-  network, so the server waited on a slow reader for minutes and reset the stream
-  (`stream was reset: PROTOCOL_ERROR`); it also took about 9 minutes. Now the download
-  takes ~10 s and saving ~8 s (release build, emulator). Only the metro train rows are
-  stored, and a re-import replaces everything in one transaction, so a failed import
-  leaves the old timetable in place.
-- **Per-day timetable** is built from Room on demand (about 2-4 s in a release build on
-  the emulator; a debug build is around three times slower) and the last two days are
-  kept, so switching between Today and Tomorrow doesn't rebuild.
+- **Download** streams the zip and copies out only the three metro parts at network
+  speed, then reads them; the 300 MB download never sits on the phone.
+- **Background update**: `TimetableJob` (a JobService) runs about daily on an unmetered
+  network with the battery not low, and calls the Rust `nativeUpdate`, which downloads a
+  new timetable once the saved one is 7 days old, or saved by an older app (format 1 was
+  trains only). A lock stops the app and the job writing at the same time; the cache is
+  written to a temporary file and renamed. The app notices the new file within 30 seconds
+  and loads it. `freshness.rs` decides when to update and what to warn.
 - **Per-day timetable**: platforms are grouped under their parent station so "Flinders
-  Street" is one place. A weekday is tens of thousands of connections, small enough
-  to route in memory in milliseconds.
+  Street" is one place. Trams and buses add a lot of connections; the router stays fast
+  because it is one pass over them.
+- **Trams and buses**: the mode comes from the feed's folder (a replacement bus in the
+  train feed stays a train-network bus). Each tram or bus stop gets walks to served stops
+  and stations within 400 m (nearest 30), and a 60 s change time. Only trains follow the
+  real track on the map.
 
 ## Routing
 
@@ -85,8 +92,7 @@ legs is exact and takes at most one step per train.
 
 `rust/core/examples/routercheck.rs` checks the router against a slow but simple reference
 search (Dijkstra on ready time, riding every later train) on thousands of random trips
-from a real feed; run it after any router change. The Kotlin and Rust routers are the same
-algorithm step for step, and the 19 comparison queries give byte-identical output.
+from a real feed; run it after any router change.
 
 ### Trains that carry on as another line (in-seat transfers)
 
@@ -106,7 +112,7 @@ appeared for Westall to Upfield.
 
 ### Pinned interchange ("change at Flinders Street")
 
-`Planner.via(origin, destination, time, Interchange(alightAt, boardAt))` runs CSA twice:
+`Planner::via(origin, destination, time, &[Interchange { alight, board, .. }])` runs CSA twice:
 earliest arrival at `alightAt`, then add the walk (or the change time if the same
 station), then earliest arrival from `boardAt` to the destination. Because you can always
 wait at a station, this two-step search gives the true earliest arrival for that
@@ -114,10 +120,10 @@ interchange.
 
 ### Pinning a line, and more than one change
 
-An `Interchange` can carry `boardLine`, the line the next train must be on (and the
+An `Interchange` can carry `board_line`, the line the next train must be on (and the
 search may not walk off to another station before boarding it). "Change at
 Caulfield" alone could just mean the next tunnel train; "change at Caulfield, Frankston
-train" forces the switch into the City Loop. `Planner.via` takes a list of interchanges
+train" forces the switch into the City Loop. `Planner::via` takes a list of interchanges
 and chains the searches, so "Caulfield (Frankston), then Flinders Street" works. The part
 after the last pinned change is free, so it may add one more change where needed.
 
@@ -134,12 +140,14 @@ answer is out and back, and the router gives it.
 
 ### Suggestions and comparison
 
-`suggestInterchanges` finds stations where a train from the origin meets a train to the
+`suggest_interchanges` finds stations where a train from the origin meets a train to the
 destination, plus walking links between such stations, plus "switch line" changes: a
 station on the way where a line that doesn't serve the origin leaves (Caulfield onto a
 Frankston train). For Westall to Upfield that's State Library/Melbourne Central, Town
 Hall/Flinders Street, Arden/North Melbourne and Caulfield onto Frankston. Switch-line
 rows that find no trip, or arrive more than 45 minutes after the fastest, are dropped.
+With trams and buses, "switch line" suggestions are made for train lines only, train
+stations come first, and the list is capped at 40.
 Rows are sorted by arrival, then number of changes, then label (so the order is stable).
 `compare` returns "Fastest" first, then one row per interchange sorted by arrival; a
 row identical to the fastest trip is kept and flagged so you still see it.
@@ -149,7 +157,7 @@ row identical to the fastest trip is kept and flagged so you still see it.
 - **Fewest changes as an option**: the router already keeps labels per number of trains,
   so it could also offer "one change, arriving 10 minutes later" next to the fastest.
 - **Profile search** ("every trip in the next hour") for a departure-board style list.
-- **Live delays in routing** (done): for today, `withLive` / `with_live` builds a copy of
+- **Live delays in routing** (done): for today, `with_live` builds a copy of
   the timetable with each late trip moved by its delay (never earlier than timetabled,
   never leaving before it arrived at the previous stop) and cancelled trip parts dropped,
   and the router plans on that. Plans made this way don't add the delay a second time.
@@ -159,18 +167,17 @@ row identical to the fastest trip is kept and flagged so you still see it.
 
 ## Screen
 
-- From / To with type-ahead station search, Swap.
-- Leave-after time, Today / Tomorrow.
-- "Where to change": nothing pinned compares every suggestion. Tap suggestions to pin
-  them in order, or add a change at any station and pick the line to board there.
-- Results: a comparison table (Leave, Arrive, Total, Wait, Walk, Changes) and a card per
-  option with each leg.
-- Timetable status, Download timetable, Import zip.
+- Trip tab: From / To with type-ahead search (stations first, then stops) and the last six
+  stations offered when a box is tapped, Swap, leave-after time and date, Plan. Results: a
+  comparison table and a card per option with each leg. A warning card only when the
+  timetable is missing or out of date.
+- Map, Saved and Settings tabs. Settings holds the timetable (Update now, Import zip,
+  weekly update on or off, which kinds of transport to plan with), the live API key and
+  the planning choices.
 
 ## Settings and secrets
 
-- No keys in code. `local.properties` (git-ignored) holds `transportVicApiKey`,
-  `gtfsrTripUpdatesUrl` and optionally `gtfsScheduleUrl`; Gradle puts them in
-  `BuildConfig`. A key in BuildConfig still ends up inside the APK, which is fine for a
-  personal app but not for one you publish.
-- Walking times are in `app/src/main/assets/walking_links.txt`, easy to edit.
+- No keys in code. The live API key is typed into the app and kept in its private storage
+  on the phone only; it is never in the repository, CI or the APK.
+- Walking links are in `rust/core/src/links.rs`; the command-line check takes
+  `--links my_links.txt` to try others.
