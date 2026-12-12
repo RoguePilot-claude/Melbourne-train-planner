@@ -537,10 +537,18 @@ impl View {
     /// SVG path data ("M x y L x y ...") for a line through `points`. Parts well off screen
     /// are left out, so a big network stays quick to draw when zoomed in.
     pub fn path(&self, points: &[LatLon]) -> String {
+        self.path_within(points, 40.0, 0.0)
+    }
+
+    /// Like [View::path], keeping parts within `margin` pixels of the screen (so a map can be
+    /// moved a little before it is drawn again), and leaving out points closer than
+    /// `min_step` pixels to the last one kept, since they change nothing on screen but make
+    /// the path slower to draw. A line's last point is always kept.
+    pub fn path_within(&self, points: &[LatLon], margin: f64, min_step: f64) -> String {
         let mut s = String::new();
         let pts: Vec<(f64, f64)> = points.iter().map(|p| self.project(*p)).collect();
-        let margin = 40.0;
         let mut pen_down = false;
+        let mut last = (f64::NAN, f64::NAN);
         for i in 0..pts.len() {
             let (x, y) = pts[i];
             // Keep a point if it, or a neighbour, is near the screen, so lines crossing the edge stay whole.
@@ -551,11 +559,26 @@ impl View {
                 pen_down = false;
                 continue;
             }
+            let end_of_run = i + 1 == pts.len();
+            if pen_down && !end_of_run && (x - last.0).hypot(y - last.1) < min_step {
+                continue;
+            }
             s += if pen_down { " L " } else { " M " };
             s += &format!("{x:.1} {y:.1}");
             pen_down = true;
+            last = (x, y);
         }
         s.trim_start().to_string()
+    }
+
+    /// The SVG view box (x, y, width, height) that makes paths drawn for `drawn` appear as
+    /// this view would draw them: for moving and zooming a map smoothly before it is drawn
+    /// again.
+    pub fn viewbox_from(&self, drawn: &View) -> (f64, f64, f64, f64) {
+        let k = self.scale / drawn.scale;
+        let tx = self.width / 2.0 * (1.0 - k) + (drawn.cx - self.cx) * self.scale;
+        let ty = self.height / 2.0 * (1.0 - k) - (drawn.cy - self.cy) * self.scale;
+        (-tx / k, -ty / k, self.width / k, self.height / k)
     }
 
     /// Like [View::path], but as dashes of `dash` pixels with `gap` pixels between, for
@@ -770,5 +793,32 @@ mod tests {
         v.pan(5000.0, 0.0);
         assert_eq!(v.path(&line), "");
         assert_eq!(v.dashed_path(&line, 8.0, 6.0), "");
+    }
+
+    #[test]
+    fn view_box_moves_drawn_paths_like_a_redraw() {
+        let mut v = View::new(400.0, 600.0);
+        let drawn = v;
+        let p = LatLon::new(-37.85, 145.0);
+        v.pan(30.0, -12.0);
+        v.zoom(1.7, 120.0, 250.0);
+        let (bx, by, bw, bh) = v.viewbox_from(&drawn);
+        let (ox, oy) = drawn.project(p);
+        // Where the view box puts the point drawn for the old view...
+        let (sx, sy) = ((ox - bx) * v.width / bw, (oy - by) * v.height / bh);
+        // ...is where the new view draws it.
+        let (nx, ny) = v.project(p);
+        assert!((sx - nx).abs() < 1e-6 && (sy - ny).abs() < 1e-6, "{sx},{sy} vs {nx},{ny}");
+    }
+
+    #[test]
+    fn path_within_skips_points_on_the_same_pixel() {
+        let v = View::new(400.0, 600.0);
+        let pts: Vec<LatLon> = (0..50).map(|i| LatLon::new(-37.81, 144.96 + i as f64 * 1e-6)).collect();
+        let full = v.path_within(&pts, 40.0, 0.0);
+        let thin = v.path_within(&pts, 40.0, 2.0);
+        assert_eq!(full.matches('L').count(), 49);
+        assert_eq!(thin.matches('L').count(), 1, "{thin}");
+        assert!(thin.ends_with(&full[full.rfind('L').unwrap() + 2..]), "the last point stays");
     }
 }

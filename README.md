@@ -136,6 +136,11 @@ plan, with **Refresh**, and every two minutes for an hour after planning. The fe
 24 requests a minute and the app makes three per refresh (delays, alerts and train
 positions).
 
+Each option shows the live news as one line (for example "Arrives about 09:17, 7 min
+late"). Service alerts stay folded behind it: tap **Details** to read them and **Hide**
+to fold them again. The comparison table just marks an option "Running late",
+"Disruption" or "Alerts".
+
 With a key, both apps also:
 
 - **Plan around late and cancelled trains**: today's plans use live times, so a late
@@ -161,7 +166,10 @@ The Trip tab keeps a one-line live status with **Refresh**.
 ### Map
 
 Drag to move and pinch (or double-tap) to zoom, in both apps; the Rust app also has +, −
-and Fit buttons.
+and Fit buttons. In the Rust app the map moves the picture already drawn while your
+fingers are on it, and draws it again, sharp, a moment after they stop.
+
+The tabs at the top are tall, and the whole of each tab can be tapped.
 
 ### Platform numbers
 

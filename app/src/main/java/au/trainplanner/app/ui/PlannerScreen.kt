@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -111,10 +112,10 @@ fun PlannerScreen(vm: PlannerViewModel) {
     Scaffold { padding ->
       Column(Modifier.fillMaxSize().padding(padding)) {
         TabRow(selectedTabIndex = tab) {
-            Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Trip") })
-            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Map") })
-            Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Saved") })
-            Tab(selected = tab == 3, onClick = { tab = 3 }, text = { Text("Settings") })
+            // Taller than the default, so each tab is an easy target for a thumb.
+            listOf("Trip", "Map", "Saved", "Settings").forEachIndexed { i, name ->
+                Tab(selected = tab == i, onClick = { tab = i }, modifier = Modifier.height(56.dp), text = { Text(name) })
+            }
         }
         if (tab == 3) {
             SettingsTab(state, vm)
@@ -378,7 +379,7 @@ private fun ComparisonTable(rows: List<RouteOption>, tt: Timetable, live: List<O
                     else listOf(
                         r.label + (if (r.fastest) " (fastest)" else "") +
                             (if (j.replacementBuses(tt).isNotEmpty()) "\nReplacement bus" else "") +
-                            (live.getOrNull(i)?.summary?.takeIf { it.isNotEmpty() }?.let { "\n$it" } ?: ""),
+                            (live.getOrNull(i)?.let { problemTag(it) }?.let { "\n$it" } ?: ""),
                         j.departure.toClock(),
                         j.arrival.toClock(),
                         "${j.durationSeconds / 60} min",
@@ -482,8 +483,8 @@ private fun OptionCard(
                 Text("No trains fit this option after the chosen time.")
                 return@Column
             }
-            if (live != null && live.summary.isNotEmpty()) {
-                Text(live.summary, color = Tone.of(live.level), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+            if (live != null && (live.summary.isNotEmpty() || live.alerts.isNotEmpty())) {
+                ProblemsBox(live, key = option.label)
             }
             val buses = j.replacementBuses(tt)
             if (buses.isNotEmpty()) {
@@ -504,13 +505,6 @@ private fun OptionCard(
                         color = bus,
                         style = MaterialTheme.typography.bodySmall,
                     )
-                }
-            }
-            live?.alerts?.forEach { a ->
-                val c = Tone.bus
-                Column(Modifier.fillMaxWidth().background(c.copy(alpha = 0.10f), RoundedCornerShape(6.dp)).padding(8.dp)) {
-                    Text("⚠ ${a.header}", color = c, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
-                    if (a.description.isNotEmpty()) Text(a.description, style = MaterialTheme.typography.bodySmall)
                 }
             }
             for ((i, leg) in j.legs.withIndex()) {
@@ -550,6 +544,52 @@ private fun OptionCard(
                             "(${(leg.end - leg.start) / 60} min)",
                         modifier = Modifier.padding(start = 12.dp),
                     )
+                }
+            }
+        }
+    }
+}
+
+/** A short word for the comparison table when an option has live trouble, or null. */
+private fun problemTag(live: OptionLive): String? = when {
+    live.level == LiveLevel.PROBLEM -> "⚠ Disruption"
+    live.level == LiveLevel.LATE -> "Running late"
+    live.alerts.isNotEmpty() -> "⚠ Alerts"
+    else -> null
+}
+
+/** The live summary in one line; the service alerts behind it show only once it is tapped. */
+@Composable
+private fun ProblemsBox(live: OptionLive, key: String) {
+    var open by rememberSaveable(key) { mutableStateOf(false) }
+    val c = if (live.level == LiveLevel.NONE || live.level == LiveLevel.ON_TIME && live.alerts.isNotEmpty()) Tone.bus else Tone.of(live.level)
+    val n = live.alerts.size
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(c.copy(alpha = 0.10f), RoundedCornerShape(6.dp))
+            .clickable(enabled = n > 0) { open = !open }
+            .heightIn(min = 44.dp)
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                live.summary.ifEmpty { if (n == 1) "1 service alert" else "$n service alerts" },
+                color = c,
+                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+            )
+            if (n > 0) {
+                Text(if (open) "Hide ▾" else "Details ▸", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        if (open) {
+            for (a in live.alerts) {
+                Column {
+                    Text("⚠ ${a.header}", color = Tone.bus, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
+                    if (a.description.isNotEmpty()) Text(a.description, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }

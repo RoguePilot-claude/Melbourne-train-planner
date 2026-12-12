@@ -96,7 +96,8 @@ component TabButton inherits Rectangle {
     in property <string> text;
     in property <bool> active;
     callback clicked();
-    min-height: 48px;
+    min-height: 56px;
+    horizontal-stretch: 1;
     Text {
         text: root.text;
         font-size: 15px;
@@ -140,6 +141,12 @@ component JourneyMap inherits Rectangle {
     in property <[MapLine]> lines;
     in property <[MapMarker]> markers;
     in property <string> scale-text;
+    // While a finger moves the map, the paths drawn before are moved and scaled with this
+    // view box (in their own pixels) until the map is drawn again; width 0 means as drawn.
+    in property <float> vb-x;
+    in property <float> vb-y;
+    in property <float> vb-w;
+    in property <float> vb-h;
     callback resized(length, length);
     callback pan(length, length);
     callback zoom(float);
@@ -164,8 +171,10 @@ component JourneyMap inherits Rectangle {
     Path {
         x: 0; y: 0;
         width: root.width; height: root.height;
-        viewbox-x: 0; viewbox-y: 0;
-        viewbox-width: root.width / 1px; viewbox-height: root.height / 1px;
+        viewbox-x: root.vb-w > 0 ? root.vb-x : 0;
+        viewbox-y: root.vb-w > 0 ? root.vb-y : 0;
+        viewbox-width: root.vb-w > 0 ? root.vb-w : root.width / 1px;
+        viewbox-height: root.vb-w > 0 ? root.vb-h : root.height / 1px;
         commands: root.network != "" ? root.network : "M -10 -10 L -11 -11";
         stroke: Palette.foreground.with-alpha(0.16);
         stroke-width: 2px;
@@ -173,8 +182,10 @@ component JourneyMap inherits Rectangle {
     for l in root.lines: Path {
         x: 0; y: 0;
         width: root.width; height: root.height;
-        viewbox-x: 0; viewbox-y: 0;
-        viewbox-width: root.width / 1px; viewbox-height: root.height / 1px;
+        viewbox-x: root.vb-w > 0 ? root.vb-x : 0;
+        viewbox-y: root.vb-w > 0 ? root.vb-y : 0;
+        viewbox-width: root.vb-w > 0 ? root.vb-w : root.width / 1px;
+        viewbox-height: root.vb-w > 0 ? root.vb-h : root.height / 1px;
         commands: l.path != "" ? l.path : "M -10 -10 L -11 -11";
         stroke: l.color;
         stroke-width: l.width;
@@ -323,7 +334,8 @@ export component AppWindow inherits Window {
     preferred-height: 860px;
     forward-focus: keys;
 
-    in property <length> top-inset: 0px;
+    // Room for the phone's status bar: the safe area Android reports, or 36px if none.
+    property <length> top-inset: root.safe-area-insets.top > 0px ? root.safe-area-insets.top : 36px;
     in property <string> feed-summary: "No timetable loaded yet";
     in property <string> busy;
     in property <float> progress: -1;
@@ -354,6 +366,10 @@ export component AppWindow inherits Window {
     in property <[MapMarker]> map-markers;
     in property <[LegendRow]> map-legend;
     in property <string> map-scale;
+    in property <float> map-vb-x;
+    in property <float> map-vb-y;
+    in property <float> map-vb-w;
+    in property <float> map-vb-h;
     in property <bool> map-empty;
     in property <string> map-subtitle;
     // "Live trains at 10:42: ..." when train positions are shown, else empty.
@@ -405,7 +421,7 @@ export component AppWindow inherits Window {
     // 3 live updates on or off.
     callback setting-step(int);
 
-    property <length> tabs-height: 48px;
+    property <length> tabs-height: 56px;
     property <bool> popup-open;
     // Which text box has the keyboard, so the back-button scope below leaves it alone.
     property <bool> typing-from;
@@ -618,7 +634,11 @@ export component AppWindow inherits Window {
                                     horizontal-stretch: 1;
                                     Text { text: r.label; wrap: word-wrap; font-size: 12px; font-weight: r.fastest ? 600 : 400; color: Palette.foreground; }
                                     if r.bus-note != "": Text { text: "Replacement bus"; font-size: 11px; font-weight: 600; color: Tone.bus; }
-                                    if r.live-summary != "": Text { text: r.live-summary; wrap: word-wrap; font-size: 11px; color: Tone.level(r.live-level); }
+                                    if r.live-level >= 2 || r.alerts.length > 0: Text {
+                                        text: r.live-level == 3 ? "⚠ Disruption" : r.live-level == 2 ? "Running late" : "⚠ Alerts";
+                                        font-size: 11px;
+                                        color: Tone.level(r.live-level <= 1 ? 2 : r.live-level);
+                                    }
                                 }
                                 Text { text: r.arrive; width: 50px; font-size: 12px; font-weight: r.fastest ? 600 : 400; color: Palette.foreground; }
                                 Text { text: r.minutes; width: 32px; font-size: 12px; color: Palette.foreground; }
@@ -631,7 +651,9 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                for r[i] in root.results: Card {
+                for r[i] in root.results: card := Card {
+                    // Delays and alerts stay folded into one line until it is tapped.
+                    property <bool> problems-open;
                     border-width: i == root.selected ? 2px : 0px;
                     border-color: Palette.accent-background;
                     TouchArea { clicked => { root.select(i); } }
@@ -658,7 +680,6 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        if r.live-summary != "": Text { text: r.live-summary; wrap: word-wrap; font-size: 13px; font-weight: 600; color: Tone.level(r.live-level); }
                         if r.bus-note != "": Rectangle {
                             background: Tone.bus-fill;
                             border-radius: 6px;
@@ -671,14 +692,43 @@ export component AppWindow inherits Window {
                                 Text { text: r.bus-note + ". Buses take longer and stop outside the station."; wrap: word-wrap; font-size: 13px; color: Tone.bus; horizontal-stretch: 1; }
                             }
                         }
-                        for a in r.alerts: Rectangle {
-                            background: Tone.late.with-alpha(0.10);
+                        if r.live-summary != "" || r.alerts.length > 0: Rectangle {
+                            background: Tone.level(r.live-level == 0 ? 2 : r.live-level).with-alpha(0.10);
                             border-radius: 6px;
+                            min-height: 44px;
                             VerticalLayout {
                                 padding: 8px;
-                                spacing: 2px;
-                                Text { text: "⚠ " + a.header; wrap: word-wrap; font-size: 13px; font-weight: 600; color: Tone.late; }
-                                if a.description != "": Text { text: a.description; wrap: word-wrap; font-size: 12px; color: Palette.foreground.with-alpha(0.85); }
+                                spacing: 6px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: r.live-summary != "" ? r.live-summary : r.alerts.length == 1 ? "1 service alert" : r.alerts.length + " service alerts";
+                                        wrap: word-wrap;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        color: Tone.level(r.live-level == 0 ? 2 : r.live-level);
+                                    }
+                                    if r.alerts.length > 0: Text {
+                                        text: card.problems-open ? "Hide ▾" : "Details ▸";
+                                        vertical-alignment: center;
+                                        font-size: 13px;
+                                        color: Palette.accent-background;
+                                    }
+                                }
+                                if card.problems-open && r.alerts.length > 0: VerticalLayout {
+                                    spacing: 6px;
+                                    for a in r.alerts: VerticalLayout {
+                                        spacing: 2px;
+                                        Text { text: "⚠ " + a.header; wrap: word-wrap; font-size: 13px; font-weight: 600; color: Tone.late; }
+                                        if a.description != "": Text { text: a.description; wrap: word-wrap; font-size: 12px; color: Palette.foreground.with-alpha(0.85); }
+                                    }
+                                }
+                            }
+                            TouchArea {
+                                enabled: r.alerts.length > 0;
+                                clicked => { card.problems-open = !card.problems-open; }
                             }
                         }
                         if !r.has-journey: Text { text: "No trains fit this option after the chosen time."; wrap: word-wrap; color: Palette.foreground; }
@@ -755,6 +805,10 @@ export component AppWindow inherits Window {
                 lines: root.map-lines;
                 markers: root.map-markers;
                 scale-text: root.map-scale;
+                vb-x: root.map-vb-x;
+                vb-y: root.map-vb-y;
+                vb-w: root.map-vb-w;
+                vb-h: root.map-vb-h;
                 resized(w, h) => { root.map-resized(w, h); }
                 pan(x, y) => { root.map-pan(x, y); }
                 zoom(f) => { root.map-zoom(f); }

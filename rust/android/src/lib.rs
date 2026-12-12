@@ -13,6 +13,7 @@
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use trainplanner_core::favourites::{self, Favourite};
@@ -73,6 +74,10 @@ struct App {
     view: View,
     /// Set until the map has a size, so the journey is fitted once it does.
     fit_pending: bool,
+    /// The view the map's paths were last drawn for, and the live trains drawn then. While a
+    /// finger moves the map, those paths are moved with a view box instead of drawn again.
+    drawn: Option<View>,
+    drawn_trains: Vec<(f64, f64, bool)>,
     /// The options on screen, the date they're for and when they were planned.
     views: Vec<OptionView>,
     plan_date: Option<Day>,
@@ -107,7 +112,6 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
     let (_, now) = local_now();
     ui.set_time_text(clock(now).into());
     ui.set_day_offset(0);
-    ui.set_top_inset(36.0);
     let read = |name: &str| std::fs::read_to_string(data_dir.join(name)).unwrap_or_default();
     let favs = favourites::decode(&read(FAVOURITES_FILE));
     let live_key = read(LIVE_KEY_FILE).trim().to_string();
@@ -136,6 +140,8 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
         selected: 0,
         view: View::new(0.0, 0.0),
         fit_pending: false,
+        drawn: None,
+        drawn_trains: Vec::new(),
         views: Vec::new(),
         plan_date: None,
         planned_at: None,
@@ -482,13 +488,18 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
     });
     let weak = ui.as_weak();
     let a = app.clone();
+    // Dragging and pinching move the map drawn before; it is drawn again, sharp and filled
+    // in to the edges, once the fingers have been still for a moment.
+    let settle = Rc::new(slint::Timer::default());
+    let s = settle.clone();
     ui.on_map_pan(move |dx, dy| {
         let ui = weak.unwrap();
         a.lock().unwrap().view.pan(dx as f64, dy as f64);
-        draw_map(&ui, &a);
+        move_map(&ui, &a, &s);
     });
     let weak = ui.as_weak();
     let a = app.clone();
+    let s = settle.clone();
     ui.on_map_zoom(move |f| {
         let ui = weak.unwrap();
         {
@@ -496,17 +507,18 @@ pub fn run(data_dir: PathBuf, external_dir: Option<PathBuf>) -> Result<(), slint
             let (w, h) = (g.view.width, g.view.height);
             g.view.zoom(f as f64, w / 2.0, h / 2.0);
         }
-        draw_map(&ui, &a);
+        move_map(&ui, &a, &s);
     });
     let weak = ui.as_weak();
     let a = app.clone();
+    let s = settle.clone();
     ui.on_map_zoom_at(move |f, x, y| {
         let ui = weak.unwrap();
         if !f.is_finite() || f <= 0.0 {
             return;
         }
         a.lock().unwrap().view.zoom(f as f64, x as f64, y as f64);
-        draw_map(&ui, &a);
+        move_map(&ui, &a, &s);
     });
     let weak = ui.as_weak();
     let a = app.clone();
@@ -759,7 +771,22 @@ fn draw_map(ui: &AppWindow, app: &Shared) {
     // Other trains under yours.
     let mut trains = trains;
     trains.sort_by_key(|t| t.2);
-    for (lat, lon, own) in trains {
+    add_trains(&mut markers, &trains, &view);
+    {
+        let mut g = app.lock().unwrap();
+        g.drawn = Some(view);
+        g.drawn_trains = trains;
+    }
+    ui.set_map_vb_w(0.0);
+    ui.set_map_network(network.into());
+    ui.set_map_lines(ModelRc::new(VecModel::from(lines)));
+    ui.set_map_markers(ModelRc::new(VecModel::from(markers)));
+    ui.set_map_scale(scale_text(&view).into());
+}
+
+/// Live train dots (yours on top) as map markers, for those on or near the screen.
+fn add_trains(markers: &mut Vec<MapMarker>, trains: &[(f64, f64, bool)], view: &View) {
+    for &(lat, lon, own) in trains {
         let (x, y) = view.project(trainplanner_core::map::LatLon::new(lat, lon));
         if x < -20.0 || y < -20.0 || x > view.width + 20.0 || y > view.height + 20.0 {
             continue;
@@ -767,17 +794,49 @@ fn draw_map(ui: &AppWindow, app: &Shared) {
         let role = if own { 4 } else { 5 };
         markers.push(MapMarker { x: x as f32, y: y as f32, label: SharedString::new(), role, show_label: false, label_x: 0.0, label_y: 0.0 });
     }
-    ui.set_map_network(network.into());
-    ui.set_map_lines(ModelRc::new(VecModel::from(lines)));
+}
+
+/// While a finger moves the map: shift and scale the paths drawn before with a view box and
+/// put the markers where they now are, which is quick, then draw everything again once the
+/// map has been still for a moment.
+fn move_map(ui: &AppWindow, app: &Shared, settle: &slint::Timer) {
+    let quick = {
+        let g = app.lock().unwrap();
+        match (g.drawn, g.maps.get(g.selected).and_then(|e| e.map.clone())) {
+            (Some(drawn), Some(map)) if !g.fit_pending => Some((drawn, g.view, map, g.drawn_trains.clone())),
+            _ => None,
+        }
+    };
+    let Some((drawn, view, map, trains)) = quick else {
+        draw_map(ui, app);
+        return;
+    };
+    let (bx, by, bw, bh) = view.viewbox_from(&drawn);
+    ui.set_map_vb_x(bx as f32);
+    ui.set_map_vb_y(by as f32);
+    ui.set_map_vb_h(bh as f32);
+    ui.set_map_vb_w(bw as f32);
+    let mut markers = place_markers(&map, &view);
+    add_trains(&mut markers, &trains, &view);
     ui.set_map_markers(ModelRc::new(VecModel::from(markers)));
     ui.set_map_scale(scale_text(&view).into());
+    let weak = ui.as_weak();
+    let a = app.clone();
+    settle.start(slint::TimerMode::SingleShot, Duration::from_millis(150), move || {
+        if let Some(ui) = weak.upgrade() {
+            draw_map(&ui, &a);
+        }
+    });
 }
 
 fn render(map: &JourneyMap, track: Option<&TrackShapes>, view: &View) -> (String, Vec<MapLine>, Vec<MapMarker>) {
+    // Draw half a screen past each edge, so a drag shows track before the map is drawn
+    // again, and skip points on the same pixel: the paths are read again every frame.
+    let margin = view.width.max(view.height) / 2.0;
     let mut network = String::new();
     if let Some(t) = track {
         for shape in t.all() {
-            let p = view.path(shape);
+            let p = view.path_within(shape, margin, 1.5);
             if !p.is_empty() {
                 network.push(' ');
                 network.push_str(&p);
@@ -788,12 +847,12 @@ fn render(map: &JourneyMap, track: Option<&TrackShapes>, view: &View) -> (String
     let mut lines = Vec::new();
     // A white casing under every line keeps it readable over the grey network.
     for leg in &map.legs {
-        lines.push(MapLine { path: view.path(&leg.points).into(), color: white, width: 9.0 });
+        lines.push(MapLine { path: view.path_within(&leg.points, margin, 1.0).into(), color: white, width: 9.0 });
     }
     for leg in &map.legs {
         let color = slint::Color::from_argb_encoded(leg.color);
         let (path, width) = match leg.kind {
-            MapLegKind::Train => (view.path(&leg.points), 6.0),
+            MapLegKind::Train => (view.path_within(&leg.points, margin, 1.0), 6.0),
             MapLegKind::Bus | MapLegKind::Walk => (view.dashed_path(&leg.points, 7.0, 6.0), 5.0),
         };
         lines.push(MapLine { path: path.into(), color, width });
