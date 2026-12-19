@@ -1,0 +1,180 @@
+12-20 00:38:44.481     0     0 I dyndbg  : Ignore empty _ddebug table in a CONFIG_DYNAMIC_DEBUG_CORE build
+12-20 00:39:13.828   520   520 I ContentCaptureHelper: Setting logging level to DEBUG
+12-20 00:39:15.533   947   947 I AndroidRuntime: VM exiting with result code 0, cleanup skipped.
+12-20 00:39:33.264  1718  2163 F libc    : Fatal signal 4 (SIGILL), code 2 (ILL_ILLOPN), fault addr 0x786d652d3573 in tid 2163 (BG Thread #3), pid 1718 (earchbox:search)
+12-20 00:39:37.281  2932  2932 I UserRestrictionsPolicyHandler: Build type DEBUG = true
+12-20 00:39:37.301  2821  2821 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+12-20 00:39:37.302  2821  2821 F DEBUG   : Build fingerprint: 'google/sdk_gphone64_x86_64/emu64xa:14/UE1A.230829.050/12077443:userdebug/dev-keys'
+12-20 00:39:37.302  2821  2821 F DEBUG   : Revision: '0'
+12-20 00:39:37.302  2821  2821 F DEBUG   : ABI: 'x86_64'
+12-20 00:39:37.302  2821  2821 F DEBUG   : Timestamp: 2026-12-20 00:39:34.837922892+1100
+12-20 00:39:37.302  2821  2821 F DEBUG   : Process uptime: 12s
+12-20 00:39:37.302  2821  2821 F DEBUG   : Cmdline: com.google.android.googlequicksearchbox:search
+12-20 00:39:37.302  2821  2821 F DEBUG   : pid: 1718, tid: 2163, name: BG Thread #3  >>> com.google.android.googlequicksearchbox:search <<<
+12-20 00:39:37.302  2821  2821 F DEBUG   : uid: 10132
+12-20 00:39:37.302  2821  2821 F DEBUG   : signal 4 (SIGILL), code 2 (ILL_ILLOPN), fault addr 0x0000786d652d3573
+12-20 00:39:37.302  2821  2821 F DEBUG   :     rax 0000000000000000  rbx 0000000000000003  rcx 88a8ed56a0e456e4  rdx 0000000000000000
+12-20 00:39:37.302  2821  2821 F DEBUG   :     r8  ffffffffffffffff  r9  000078708c2950a0  r10 0000000000005ae8  r11 0000000000000217
+12-20 00:39:37.302  2821  2821 F DEBUG   :     r12 0000786d55f424aa  r13 0000786d5c073344  r14 0000786dfc62b030  r15 0000000000000000
+12-20 00:39:37.302  2821  2821 F DEBUG   :     rdi 0000786d69d64f20  rsi 0000000000000000
+12-20 00:39:37.302  2821  2821 F DEBUG   :     rbp 0000786d5c073230  rsp 0000786d5c073080  rip 0000786d652d3573
+12-20 00:39:37.302  2821  2821 F DEBUG   : 34 total frames
+12-20 00:39:37.302  2821  2821 F DEBUG   : backtrace:
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #00 pc 00000000028a2573  /data/app/~~ZX9mgmBVVoJVi06GXXXwgA==/com.google.android.trichromelibrary_567263637-w7bM3hA4jJKBXmPOZTnn9w==/TrichromeLibrary.apk!libmonochrome_64.so (offset 0x89b000) (BuildId: 0808498ff97b3353fd7cdb68725c85232b4ce202)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #01 pc 00000000028a0377  /data/app/~~ZX9mgmBVVoJVi06GXXXwgA==/com.google.android.trichromelibrary_567263637-w7bM3hA4jJKBXmPOZTnn9w==/TrichromeLibrary.apk!libmonochrome_64.so (offset 0x89b000) (Java_J_N_M81WqFvs+87) (BuildId: 0808498ff97b3353fd7cdb68725c85232b4ce202)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #02 pc 0000000000391a4b  /apex/com.android.art/lib64/libart.so (art_quick_generic_jni_trampoline+219) (BuildId: b6dc79e02101ea00827a35a55ab6597a)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #03 pc 000000000036ec95  /apex/com.android.art/lib64/libart.so (nterp_helper+165) (BuildId: b6dc79e02101ea00827a35a55ab6597a)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #04 pc 00000000001824aa  /data/app/~~A-rVekimfxlsbU_gs77eoA==/com.google.android.webview-7_dilNJgb_Uuh7YLQJe7ww==/WebViewGoogle.apk (gP.d+210)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #05 pc 000000000036fa88  /apex/com.android.art/lib64/libart.so (nterp_helper+3736) (BuildId: b6dc79e02101ea00827a35a55ab6597a)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #06 pc 000000000018239e  /data/app/~~A-rVekimfxlsbU_gs77eoA==/com.google.android.webview-7_dilNJgb_Uuh7YLQJe7ww==/WebViewGoogle.apk (gP.b+38)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #07 pc 000000000036fa88  /apex/com.android.art/lib64/libart.so (nterp_helper+3736) (BuildId: b6dc79e02101ea00827a35a55ab6597a)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #08 pc 00000000000f05ee  /data/app/~~A-rVekimfxlsbU_gs77eoA==/com.google.android.webview-7_dilNJgb_Uuh7YLQJe7ww==/WebViewGoogle.apk (ta.<init>+18)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #09 pc 000000000036fa88  /apex/com.android.art/lib64/libart.so (nterp_helper+3736) (BuildId: b6dc79e02101ea00827a35a55ab6597a)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #10 pc 000000000026df8a  /data/app/~~A-rVekimfxlsbU_gs77eoA==/com.google.android.webview-7_dilNJgb_Uuh7YLQJe7ww==/WebViewGoogle.apk (com.android.webview.chromium.WebViewChromiumFactoryProvider.getCookieManager+26)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #11 pc 00000000007acc5a  /system/framework/x86_64/boot-framework.oat (android.webkit.CookieManager.getInstance+74) (BuildId: e4c2202f7e80276bcdbfa046249d896342205aa9)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #12 pc 000000000036ec95  /apex/com.android.art/lib64/libart.so (nterp_helper+165) (BuildId: b6dc79e02101ea00827a35a55ab6597a)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #13 pc 0000000000437b1a  /product/priv-app/Velvet/Velvet.apk (com.google.android.libraries.web.webview.i.a.a.a.invokeSuspend+10)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #14 pc 000000000036fa88  /apex/com.android.art/lib64/libart.so (nterp_helper+3736) (BuildId: b6dc79e02101ea00827a35a55ab6597a)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #15 pc 00000000000da95e  /product/priv-app/Velvet/Velvet.apk (i.c.b.a.a.resumeWith+26)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #16 pc 00000000003707e5  /apex/com.android.art/lib64/libart.so (nterp_helper+7157) (BuildId: b6dc79e02101ea00827a35a55ab6597a)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #17 pc 0000000000147c9c  /product/priv-app/Velvet/Velvet.apk (kotlinx.coroutines.bk.run+216)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #18 pc 00000000003707e5  /apex/com.android.art/lib64/libart.so (nterp_helper+7157) (BuildId: b6dc79e02101ea00827a35a55ab6597a)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #19 pc 0000000000504188  /product/priv-app/Velvet/Velvet.apk (com.google.apps.tiktok.coroutines.f.run+4)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #20 pc 00000000003707e5  /apex/com.android.art/lib64/libart.so (nterp_helper+7157) (BuildId: b6dc79e02101ea00827a35a55ab6597a)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #21 pc 00000000003bcef0  /product/priv-app/Velvet/Velvet.apk (com.google.android.libraries.i.ae.run+4)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #22 pc 00000000002f2a29  /system/framework/x86_64/boot.oat (java.util.concurrent.ThreadPoolExecutor.runWorker+857) (BuildId: c78b6b6270062f2e659e76e5f8dac6d757f47ca6)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #23 pc 00000000002ef4f4  /system/framework/x86_64/boot.oat (java.util.concurrent.ThreadPoolExecutor$Worker.run+68) (BuildId: c78b6b6270062f2e659e76e5f8dac6d757f47ca6)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #24 pc 000000000037084a  /apex/com.android.art/lib64/libart.so (nterp_helper+7258) (BuildId: b6dc79e02101ea00827a35a55ab6597a)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #25 pc 00000000003c058a  /product/priv-app/Velvet/Velvet.apk (com.google.android.libraries.i.k.run+14)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #26 pc 00000000003707e5  /apex/com.android.art/lib64/libart.so (nterp_helper+7157) (BuildId: b6dc79e02101ea00827a35a55ab6597a)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #27 pc 00000000003c0a5e  /product/priv-app/Velvet/Velvet.apk (com.google.android.libraries.i.p.run+46)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #28 pc 0000000000175324  /system/framework/x86_64/boot.oat (java.lang.Thread.run+84) (BuildId: c78b6b6270062f2e659e76e5f8dac6d757f47ca6)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #29 pc 00000000003784c4  /apex/com.android.art/lib64/libart.so (art_quick_invoke_stub+756) (BuildId: b6dc79e02101ea00827a35a55ab6597a)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #30 pc 00000000003c535c  /apex/com.android.art/lib64/libart.so (art::ArtMethod::Invoke(art::Thread*, unsigned int*, unsigned int, art::JValue*, char const*)+204) (BuildId: b6dc79e02101ea00827a35a55ab6597a)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #31 pc 0000000000853176  /apex/com.android.art/lib64/libart.so (art::Thread::CreateCallback(void*)+1510) (BuildId: b6dc79e02101ea00827a35a55ab6597a)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #32 pc 00000000000cd06a  /apex/com.android.runtime/lib64/bionic/libc.so (__pthread_start(void*)+58) (BuildId: fa337969c798946280caa45e2d71a2e7)
+12-20 00:39:37.302  2821  2821 F DEBUG   :       #33 pc 0000000000062d88  /apex/com.android.runtime/lib64/bionic/libc.so (__start_thread+56) (BuildId: fa337969c798946280caa45e2d71a2e7)
+12-20 00:42:41.294   520   575 V BackupManagerService: [UserID:0] restoreAtInstall pkg=au.trainplanner.rust token=1 restoreSet=0
+12-20 00:42:41.326  1035  1035 D CarrierSvcBindHelper: onPackageAdded: au.trainplanner.rust
+12-20 00:42:41.329   520   798 I SdkSandboxManager: No SDKs used. Skipping SDK data reconcilation for CallingInfo{mUid=10192, mPackageName='au.trainplanner.rust, mAppProcessToken='null'}
+12-20 00:42:41.353  1035  1300 D ImsResolver: maybeAddedImsService, packageName: au.trainplanner.rust
+12-20 00:42:41.355   829   829 I SafetyLabelChangedBroadcastReceiver: received broadcast packageName: au.trainplanner.rust, current user: UserHandle{0}, packageChangeEvent: NEW_INSTALL, intent user: UserHandle{0}
+12-20 00:42:41.362  1035  1035 D CarrierSvcBindHelper: onPackageModified: au.trainplanner.rust
+12-20 00:42:41.371   520   550 D AppWidgetServiceImpl: Provider info from ComponentInfo{au.trainplanner.rust/au.trainplanner.rust.NextTrainWidget} won't be persisted.
+12-20 00:42:41.371   520   550 D AppWidgetServiceImpl: Provider info from ComponentInfo{au.trainplanner.rust/au.trainplanner.rust.TripWidget} won't be persisted.
+12-20 00:42:41.371   520   550 D AppWidgetServiceImpl: Provider info from ComponentInfo{au.trainplanner.rust/au.trainplanner.rust.BoardWidget} won't be persisted.
+12-20 00:42:41.393  1577  1577 I AiAiEcho: AppFetcherImplV2 updateApps package:[au.trainplanner.rust], userId:[0], reason:[package is added.].
+12-20 00:42:41.394  1035  1300 D ImsResolver: maybeAddedImsService, packageName: au.trainplanner.rust
+12-20 00:42:41.521  1577  1577 I AiAiEcho: AppFetcherImpl onPackageChanged au.trainplanner.rust.
+12-20 00:42:41.524  1577  2729 I AiAiEcho: AppIndexer Package:[au.trainplanner.rust] UserProfile:[0] Enabled:[true].
+12-20 00:42:41.524  1577  2729 I AiAiEcho: AppFetcherImplV2 updateApps package:[au.trainplanner.rust], userId:[0], reason:[package is updated.].
+12-20 00:42:42.047  5306  6098 I ProximityAuth: [RecentAppsMediator] Package added: (user=UserHandle{0}) au.trainplanner.rust
+12-20 00:42:42.055  5306  6096 I FontLog : Package au.trainplanner.rust has no metadata [CONTEXT service_id=132 ]
+12-20 00:42:42.281  5358  6113 I BlockstoreStorage: Clearing Blockstore Data for package au.trainplanner.rust [CONTEXT service_id=258 ]
+12-20 00:43:06.577  6171  6171 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-20 00:43:06.581  6171  6171 I AndroidRuntime: Using default boot image
+12-20 00:43:06.581  6171  6171 I AndroidRuntime: Leaving lock profiling enabled
+12-20 00:43:06.711  6171  6171 D AndroidRuntime: Calling main entry com.android.commands.monkey.Monkey
+12-20 00:43:06.712  6171  6171 W Monkey  : args: [-p, au.trainplanner.rust, -c, android.intent.category.LAUNCHER, 1]
+12-20 00:43:06.712  6171  6171 W Monkey  :  arg: "au.trainplanner.rust"
+12-20 00:43:06.712  6171  6171 W Monkey  : data="au.trainplanner.rust"
+12-20 00:43:06.734   520  1832 V SplashScreenExceptionList: SplashScreen checking exception for package au.trainplanner.rust (target sdk:35) -> false
+12-20 00:43:06.738   520  1832 I ActivityTaskManager: START u0 {act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] flg=0x10200000 cmp=au.trainplanner.rust/.Icon_purple} with LAUNCH_MULTIPLE from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+12-20 00:43:06.777   520   552 I ActivityManager: Start proc 6185:au.trainplanner.rust/u0a192 for next-top-activity {au.trainplanner.rust/au.trainplanner.rust.Icon_purple}
+12-20 00:43:06.779  6171  6171 I AndroidRuntime: VM exiting with result code 0.
+12-20 00:43:06.784   827   861 V WindowManagerShell: Transition requested: android.os.BinderProxy@73c605a TransitionRequestInfo { type = OPEN, triggerTask = TaskInfo{userId=0 taskId=8 displayId=0 isRunning=true baseIntent=Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] flg=0x10200000 cmp=au.trainplanner.rust/.Icon_purple } baseActivity=ComponentInfo{au.trainplanner.rust/android.app.NativeActivity} topActivity=ComponentInfo{au.trainplanner.rust/android.app.NativeActivity} origActivity=ComponentInfo{au.trainplanner.rust/au.trainplanner.rust.Icon_purple} realActivity=ComponentInfo{au.trainplanner.rust/android.app.NativeActivity} numActivities=1 lastActiveTime=262761 supportsMultiWindow=true resizeMode=1 isResizeable=true minWidth=-1 minHeight=-1 defaultMinSize=220 token=WCT{android.window.IWindowContainerToken$Stub$Proxy@9aca28b} topActivityType=1 pictureInPictureParams=null shouldDockBigOverlays=false launchIntoPipHostTaskId=-1 lastParentTaskIdBeforePip=-1 displayCutoutSafeInsets=Rect(0, 128 - 0, 0) topActivityInfo=ActivityInfo{a89bf68 au.trainplanner.rust.Icon_purple} launchCookies=[] positionInParent=Point(0, 0) parentTaskId=-1 isFocused=false isVisible=false isVisibleRequested=false isSleeping=false topActivityInSizeCompat=false topActivityEligibleForLetterboxEducation= false topActivityLetterboxed= false isFromDoubleTap= false topActivityLetterboxVerticalPosition= -1 topActivityLetterboxHorizontalPosition= -1 topActivityLetterboxWidth=-1 topActivityLetterboxHeight=-1 locusId=null displayAreaFeatureId=1 cameraCompatControlState=hidden}, remoteTransition = null, displayChange = null }
+12-20 00:43:06.985   520  1832 D CoreBackPreview: Window{bab08fb u0 Splash Screen au.trainplanner.rust}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@b65392e, mPriority=0, mIsAnimationCallback=false}
+12-20 00:43:07.135  6185  6185 W ziparchive: Unable to open '/data/app/~~wm-f4N6c9olVxHFUxYegLw==/au.trainplanner.rust-hopRK2fMC4yT0t9QLn5Gqw==/base.dm': No such file or directory
+12-20 00:43:07.135  6185  6185 W ziparchive: Unable to open '/data/app/~~wm-f4N6c9olVxHFUxYegLw==/au.trainplanner.rust-hopRK2fMC4yT0t9QLn5Gqw==/base.dm': No such file or directory
+12-20 00:43:07.139  6185  6185 D nativeloader: Configuring clns-6 for other apk /data/app/~~wm-f4N6c9olVxHFUxYegLw==/au.trainplanner.rust-hopRK2fMC4yT0t9QLn5Gqw==/base.apk. target_sdk_version=35, uses_libraries=, library_path=/data/app/~~wm-f4N6c9olVxHFUxYegLw==/au.trainplanner.rust-hopRK2fMC4yT0t9QLn5Gqw==/lib/x86_64:/data/app/~~wm-f4N6c9olVxHFUxYegLw==/au.trainplanner.rust-hopRK2fMC4yT0t9QLn5Gqw==/base.apk!/lib/x86_64, permitted_path=/data:/mnt/expand:/data/user/0/au.trainplanner.rust
+12-20 00:43:07.190  6185  6185 V GraphicsEnvironment: ANGLE GameManagerService for au.trainplanner.rust: false
+12-20 00:43:07.190  6185  6185 V GraphicsEnvironment: au.trainplanner.rust is not listed in per-application setting
+12-20 00:43:07.194   520   539 V WindowManager: Sent Transition #8 createdAt=12-20 00:43:06.730 via request=TransitionRequestInfo { type = OPEN, triggerTask = TaskInfo{userId=0 taskId=8 displayId=0 isRunning=true baseIntent=Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] flg=0x10200000 cmp=au.trainplanner.rust/.Icon_purple } baseActivity=ComponentInfo{au.trainplanner.rust/android.app.NativeActivity} topActivity=ComponentInfo{au.trainplanner.rust/android.app.NativeActivity} origActivity=ComponentInfo{au.trainplanner.rust/au.trainplanner.rust.Icon_purple} realActivity=ComponentInfo{au.trainplanner.rust/android.app.NativeActivity} numActivities=1 lastActiveTime=262761 supportsMultiWindow=true resizeMode=1 isResizeable=true minWidth=-1 minHeight=-1 defaultMinSize=220 token=WCT{RemoteToken{8ded41d Task{c91d801 #8 type=standard A=10192:au.trainplanner.rust}}} topActivityType=1 pictureInPictureParams=null shouldDockBigOverlays=false launchIntoPipHostTaskId=-1 lastParentTaskIdBeforePip=-1 displayCutoutSafeInsets=Rect(0, 128 - 0, 0) topActivityInfo=ActivityInfo{6ef5692 au.trainplanner.rust.Icon_purple} launchCookies=[] positionInParent=Point(0, 0) parentTaskId=-1 isFocused=false isVisible=false isVisibleRequested=false isSleeping=false topActivityInSizeCompat=false topActivityEligibleForLetterboxEducation= false topActivityLetterboxed= false isFromDoubleTap= false topActivityLetterboxVerticalPosition= -1 topActivityLetterboxHorizontalPosition= -1 topActivityLetterboxWidth=-1 topActivityLetterboxHeight=-1 locusId=null displayAreaFeatureId=1 cameraCompatControlState=hidden}, remoteTransition = null, displayChange = null }
+12-20 00:43:07.194   520   539 V WindowManager:     info={id=8 t=OPEN f=0x0 trk=0 r=[0@Point(0, 0)] c=[{WCT{RemoteToken{8ded41d Task{c91d801 #8 type=standard A=10192:au.trainplanner.rust}}} m=OPEN f=NONE leash=Surface(name=Task=8)/@0xac446c7 sb=Rect(0, 0 - 1080, 2400) eb=Rect(0, 0 - 1080, 2400) d=0},{WCT{RemoteToken{7348863 Task{1466d #1 type=home}}} m=TO_BACK f=SHOW_WALLPAPER leash=Surface(name=Task=1)/@0xbdfa9c5 sb=Rect(0, 0 - 1080, 2400) eb=Rect(0, 0 - 1080, 2400) d=0}]}
+12-20 00:43:07.776  6185  6210 W trainplanner: trainplanner_android::appcheck: update check: Couldn't reach GitHub. Check the connection.
+12-20 00:43:07.809   520  1832 D CoreBackPreview: Window{ccdb6b6 u0 au.trainplanner.rust/au.trainplanner.rust.Icon_purple}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@d81fe8d, mPriority=0, mIsAnimationCallback=false}
+12-20 00:43:07.855   520   539 W ziparchive: Unable to open '/data/app/~~wm-f4N6c9olVxHFUxYegLw==/au.trainplanner.rust-hopRK2fMC4yT0t9QLn5Gqw==/base.dm': No such file or directory
+12-20 00:43:07.855   520   539 I ActivityTaskManager: Displayed au.trainplanner.rust/.Icon_purple for user 0: +1s127ms
+12-20 00:43:07.906   520  1109 I ImeTracker: au.trainplanner.rust:5169266e: onRequestHide at ORIGIN_SERVER_HIDE_INPUT reason HIDE_UNSPECIFIED_WINDOW
+12-20 00:43:07.906   520  1109 I ImeTracker: au.trainplanner.rust:5169266e: onCancelled at PHASE_SERVER_SHOULD_HIDE
+12-20 00:43:07.913  1467  1467 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():1877 onStartInput(EditorInfo{inputType=0x0(NULL) imeOptions=0x0 privateImeOptions=null actionName=UNSPECIFIED actionLabel=null actionId=0 initialSelStart=-1 initialSelEnd=-1 initialCapsMode=0x0 hintText=null label=null packageName=au.trainplanner.rust fieldId=0 fieldName=null extras=null}, false)
+12-20 00:43:08.357  1081  1081 I ContentCaptureHelper: Setting logging level to DEBUG
+12-20 00:43:08.387   520  1657 D CoreBackPreview: Window{bab08fb u0 Splash Screen au.trainplanner.rust EXITING}: Setting back callback null
+12-20 00:43:08.392   520  1832 W InputManager-JNI: Input channel object 'bab08fb Splash Screen au.trainplanner.rust (client)' was disposed without first being removed with the input manager!
+12-20 00:43:08.427  6185  6185 I ImeTracker: au.trainplanner.rust:d73b04fa: onRequestHide at ORIGIN_CLIENT_HIDE_SOFT_INPUT reason HIDE_SOFT_INPUT
+12-20 00:43:08.428   520  1832 I ImeTracker: au.trainplanner.rust:d73b04fa: onCancelled at PHASE_SERVER_SHOULD_HIDE
+12-20 00:43:08.661  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 0 name resolveLevel_and_idx
+12-20 00:43:08.663  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 1 name p01
+12-20 00:43:08.663  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 2 name p23
+12-20 00:43:08.663  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 3 name fanPointAttrib
+12-20 00:43:08.663  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 4 name curveType
+12-20 00:43:08.810  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 0 name position
+12-20 00:43:08.811  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 1 name color
+12-20 00:43:08.888  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 0 name position
+12-20 00:43:08.888  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 1 name color
+12-20 00:43:08.926  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 0 name position
+12-20 00:43:08.926  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 1 name color
+12-20 00:43:08.926  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 2 name localCoord
+12-20 00:43:08.990  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 0 name position
+12-20 00:43:08.990  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 1 name localCoord
+12-20 00:43:09.063  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 0 name inPosition
+12-20 00:43:09.063  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 1 name inColor
+12-20 00:43:09.063  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 2 name inTextureCoords
+12-20 00:43:09.117  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 0 name inPosition
+12-20 00:43:09.117  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 1 name inColor
+12-20 00:43:09.117  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 2 name inCircleEdge
+12-20 00:43:09.176  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 0 name unitCoord
+12-20 00:43:09.177  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 1 name fillBounds
+12-20 00:43:09.177  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 2 name color
+12-20 00:43:09.177  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 3 name locations
+12-20 00:43:09.247  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 0 name inPosition
+12-20 00:43:09.247  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 1 name inColor
+12-20 00:43:09.247  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 2 name inTextureCoords
+12-20 00:43:09.319  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 0 name inPosition
+12-20 00:43:09.319  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 1 name inColor
+12-20 00:43:09.320  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 2 name inCircleEdge
+12-20 00:43:09.550  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 0 name position
+12-20 00:43:09.552  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 1 name color
+12-20 00:43:37.750  6185  6207 I trainplanner: trainplanner_android: rows: 0 shown, pinned None
+12-20 00:43:48.880  6241  6241 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-20 00:43:48.883  6241  6241 I AndroidRuntime: Using default boot image
+12-20 00:43:48.883  6241  6241 I AndroidRuntime: Leaving lock profiling enabled
+12-20 00:43:48.980  6241  6241 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-20 00:43:50.008  6241  6241 I AccessibilityNodeInfoDumper: Skipping invisible child: android.view.accessibility.AccessibilityNodeInfo@924e; boundsInParent: Rect(0, 0 - 0, 147); boundsInScreen: Rect(1080, 128 - 1080, 275); boundsInWindow: Rect(1080, 128 - 1080, 275); packageName: au.trainplanner.rust; className: android.widget.LinearLayout; text: null; error: null; maxTextLength: -1; stateDescription: null; contentDescription: null; tooltipText: null; containerTitle: null; viewIdResName: null; uniqueId: null; checkable: false; checked: false; focusable: false; focused: false; selected: false; clickable: false; longClickable: false; contextClickable: false; enabled: true; password: false; scrollable: false; importantForAccessibility: false; visible: false; actions: [AccessibilityAction: ACTION_SELECT - null, AccessibilityAction: ACTION_CLEAR_SELECTION - null, AccessibilityAction: ACTION_ACCESSIBILITY_FOCUS - null, AccessibilityAction: ACTION_SHOW_ON_SCREEN - null]; isTextSelectable: false
+12-20 00:43:50.011  6241  6241 D AndroidRuntime: Shutting down VM
+12-20 00:43:54.929  6185  6185 I ImeTracker: au.trainplanner.rust:9e626c00: onRequestShow at ORIGIN_CLIENT_SHOW_SOFT_INPUT reason SHOW_SOFT_INPUT
+12-20 00:43:54.933  1467  1467 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():1877 onStartInput(EditorInfo{inputType=0xc001(Normal) imeOptions=0x10000000 privateImeOptions=null actionName=UNSPECIFIED actionLabel=null actionId=0 initialSelStart=7 initialSelEnd=7 initialCapsMode=0x0 hintText=null label=null packageName=au.trainplanner.rust fieldId=-1 fieldName=null extras=null}, false)
+12-20 00:43:54.934  6185  6185 D InputMethodManager: showSoftInput() view=dev.slint.android.SlintInputView{263f32c VFED..... .F....ID 0,0-1080,2062 aid=1073741824} flags=0 reason=SHOW_SOFT_INPUT
+12-20 00:43:54.937  1467  1467 I GoogleInputMethodService: GoogleInputMethodService.onStartInputView():1995 onStartInputView(EditorInfo{inputType=0xc001(Normal) imeOptions=0x10000000 privateImeOptions=null actionName=UNSPECIFIED actionLabel=null actionId=0 initialSelStart=7 initialSelEnd=7 initialCapsMode=0x0 hintText=null label=null packageName=au.trainplanner.rust fieldId=-1 fieldName=null extras=null}, false)
+12-20 00:43:55.014  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 0 name position
+12-20 00:43:55.015  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 1 name color
+12-20 00:43:55.015  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 2 name localCoord
+12-20 00:43:55.207  1467  1467 I AndroidIME: AbstractIme.onActivate():86 LatinIme.onActivate() : EditorInfo = inputType=0xc001(Normal) imeOptions=0x10000000 privateImeOptions=null actionName=UNSPECIFIED actionLabel=null actionId=0 initialSelStart=7 initialSelEnd=7 initialCapsMode=0x0 hintText=null label=null packageName=au.trainplanner.rust fieldId=-1 fieldName=null extras=null, IncognitoMode = false, DeviceLocked = false
+12-20 00:43:55.283   520   984 D CoreBackPreview: Window{ccdb6b6 u0 au.trainplanner.rust/au.trainplanner.rust.Icon_purple}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@643d945, mPriority=0, mIsAnimationCallback=false}
+12-20 00:43:56.466  6185  6185 I ImeTracker: au.trainplanner.rust:9e626c00: onShown
+12-20 00:43:58.806  1081  1081 I ContentCaptureHelper: Setting logging level to DEBUG
+12-20 00:44:06.717  6185  6185 E FrameTracker: force finish cuj, time out: J<IME_INSETS_ANIMATION::0@0@au.trainplanner.rust>
+12-20 00:44:07.751  6185  6207 I trainplanner: trainplanner_android: rows: 0 shown, pinned None
+12-20 00:44:08.848   520   535 I ImeTracker: au.trainplanner.rust:fc99ccb2: onRequestHide at ORIGIN_SERVER_HIDE_INPUT reason HIDE_SOFT_INPUT_BY_BACK_KEY
+12-20 00:44:08.930   520  2852 D CoreBackPreview: Window{ccdb6b6 u0 au.trainplanner.rust/au.trainplanner.rust.Icon_purple}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@f158700, mPriority=0, mIsAnimationCallback=false}
+12-20 00:44:09.100  6185  6185 I ImeTracker: au.trainplanner.rust:9535de93: onRequestHide at ORIGIN_CLIENT_HIDE_SOFT_INPUT reason HIDE_SOFT_INPUT_BY_INSETS_API
+12-20 00:44:09.104   520   984 I ImeTracker: au.trainplanner.rust:9535de93: onCancelled at PHASE_SERVER_SHOULD_HIDE
+12-20 00:44:09.104  6185  6185 I ImeTracker: au.trainplanner.rust:fc99ccb2: onHidden
+12-20 00:44:12.909  6185  6185 I ImeTracker: au.trainplanner.rust:a02f8325: onRequestHide at ORIGIN_CLIENT_HIDE_SOFT_INPUT reason HIDE_SOFT_INPUT
+12-20 00:44:12.909   520  1109 I ImeTracker: au.trainplanner.rust:a02f8325: onCancelled at PHASE_SERVER_SHOULD_HIDE
+12-20 00:44:19.356  6185  6185 E FrameTracker: force finish cuj, time out: J<IME_INSETS_ANIMATION::1@0@au.trainplanner.rust>
+12-20 00:44:27.137   520  2852 I ImeTracker: au.trainplanner.rust:a623e484: onRequestShow at ORIGIN_SERVER_START_INPUT reason SHOW_SOFT_INPUT_FROM_IME
+12-20 00:44:27.140  1467  1467 I GoogleInputMethodService: GoogleInputMethodService.onStartInputView():1995 onStartInputView(EditorInfo{inputType=0xc001(Normal) imeOptions=0x10000000 privateImeOptions=null actionName=UNSPECIFIED actionLabel=null actionId=0 initialSelStart=7 initialSelEnd=7 initialCapsMode=0x0 hintText=null label=null packageName=au.trainplanner.rust fieldId=-1 fieldName=null extras=null}, false)
+12-20 00:44:27.142  1467  1467 I AndroidIME: AbstractIme.onActivate():86 LatinIme.onActivate() : EditorInfo = inputType=0xc001(Normal) imeOptions=0x10000000 privateImeOptions=null actionName=UNSPECIFIED actionLabel=null actionId=0 initialSelStart=7 initialSelEnd=7 initialCapsMode=0x0 hintText=null label=null packageName=au.trainplanner.rust fieldId=-1 fieldName=null extras=null, IncognitoMode = false, DeviceLocked = false
+12-20 00:44:27.178   520  2852 D CoreBackPreview: Window{ccdb6b6 u0 au.trainplanner.rust/au.trainplanner.rust.Icon_purple}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@7c99f87, mPriority=0, mIsAnimationCallback=false}
+12-20 00:44:27.513  6185  6185 I ImeTracker: au.trainplanner.rust:a623e484: onShown
+12-20 00:44:34.828   520  1109 I ImeTracker: au.trainplanner.rust:daa504d3: onRequestHide at ORIGIN_SERVER_HIDE_INPUT reason HIDE_SOFT_INPUT_BY_BACK_KEY
+12-20 00:44:34.864   520   590 D CoreBackPreview: Window{ccdb6b6 u0 au.trainplanner.rust/au.trainplanner.rust.Icon_purple}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@fa3b949, mPriority=0, mIsAnimationCallback=false}
+12-20 00:44:35.082  6185  6185 I ImeTracker: au.trainplanner.rust:c99916c6: onRequestHide at ORIGIN_CLIENT_HIDE_SOFT_INPUT reason HIDE_SOFT_INPUT_BY_INSETS_API
+12-20 00:44:35.083   520  1109 I ImeTracker: au.trainplanner.rust:c99916c6: onCancelled at PHASE_SERVER_SHOULD_HIDE
+12-20 00:44:35.085  6185  6185 I ImeTracker: au.trainplanner.rust:daa504d3: onHidden
+12-20 00:44:37.750  6185  6207 I trainplanner: trainplanner_android: rows: 0 shown, pinned None
+12-20 00:44:38.889  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 0 name inPosition
+12-20 00:44:38.889  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 1 name inColor
+12-20 00:44:38.889  6185  6206 I RustStdoutStderr: s_glBindAttribLocation: bind attrib 2 name inQuadEdge
+12-20 00:44:45.341  6185  6185 E FrameTracker: force finish cuj, time out: J<IME_INSETS_ANIMATION::1@0@au.trainplanner.rust>
